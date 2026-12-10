@@ -1,0 +1,53 @@
+name: build
+on: { push: { branches: [main] }, workflow_dispatch: {} }
+jobs:
+  desktop:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install
+      - run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with: { name: "skim-${{ matrix.os }}", path: "src-tauri/target/release/bundle/**/*.{dmg,msi,exe}" }
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
+      - run: npm install
+      - name: Build (OpenSSL needs triple-prefixed ranlib/ar)
+        run: |
+          export NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973
+          NB=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          mkdir -p $HOME/ndkbin
+          for t in aarch64-linux-android armv7a-linux-androideabi arm-linux-androideabi i686-linux-android x86_64-linux-android; do
+            ln -sf $NB/llvm-ranlib $HOME/ndkbin/$t-ranlib; ln -sf $NB/llvm-ar $HOME/ndkbin/$t-ar
+          done
+          export PATH=$HOME/ndkbin:$NB:$PATH
+          npx tauri android build --apk
+      - uses: actions/upload-artifact@v4
+        with: { name: skim-android, path: "src-tauri/gen/android/app/build/outputs/apk/**/*.apk" }
+  ios:
+    # Needs signing for devices; this builds for the simulator only. Unverified: no Xcode on the dev machine.
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-ios-sim }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install && brew install xcodegen && pip3 install pyyaml
+      - run: npx tauri ios init --ci && python3 ios/add-share-extension.py
+      - run: npx tauri ios build --debug --target aarch64-sim
