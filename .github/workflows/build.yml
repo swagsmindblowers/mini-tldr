@@ -23,7 +23,7 @@ jobs:
         with: { targets: "aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android" }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
+      - run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
       - run: npm install
       - name: Build (OpenSSL needs triple-prefixed ranlib/ar)
         run: |
@@ -47,6 +47,6 @@ jobs:
         with: { targets: aarch64-apple-ios-sim }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm install && brew install xcodegen && pip3 install pyyaml
+      - run: npm install && brew install xcodegen && pip3 install --break-system-packages pyyaml
       - run: npx tauri ios init --ci && python3 ios/add-share-extension.py
       - run: npx tauri ios build --debug --target aarch64-sim
