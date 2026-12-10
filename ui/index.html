@@ -15,6 +15,12 @@
 </style>
 <div id="bar"><span>Skim</span><span><button id="copy">copy</button><button id="gear">⚙</button></span></div>
 <div id="out">Select text anywhere and press <b id="hk"></b>.<br>Or drop a file, or paste text/URL below.</div>
+<div id="setup" style="display:none;flex-direction:column;gap:6px;margin:8px 0;font-size:13px">
+  <b>Floating Skim bubble</b>
+  <span id="s-svc"></span><button id="b-svc" style="text-decoration:underline">Turn on “Skim” in Accessibility</button>
+  <span id="s-mdl"></span><button id="b-mdl" style="text-decoration:underline">Download model (one time, ~0.6 GB, Wi-Fi)</button>
+  <span style="opacity:.6">Then open any page and tap the round S bubble.</span>
+</div>
 <textarea id="paste" rows="2" placeholder="Paste text or a URL, press Enter"></textarea>
 <div id="settings">
   <input id="key" type="password" placeholder="Claude API key (stored in your OS keychain)">
@@ -49,7 +55,21 @@ window.__skimCheck = () => {
   else if (s.path) T.core.invoke("summarize_path", { path: s.path });
   else T.core.invoke("summarize_text", { text: s.text });
 };
-addEventListener("visibilitychange", () => { if (!document.hidden) window.__skimCheck(); });
+addEventListener("visibilitychange", () => { if (!document.hidden) { window.__skimCheck(); refreshSetup(); } });
+function refreshSetup() {
+  const S = window.SkimSetup; if (!S) return;
+  $("setup").style.display = "flex";
+  $("s-svc").textContent = S.service() ? "✓ Accessibility service on" : "1. Accessibility service is off";
+  $("b-svc").style.display = S.service() ? "none" : "block";
+  const m = S.model();
+  $("s-mdl").textContent = m === "ready" ? "✓ On-device model ready" : m.startsWith("downloading") ? "2. Downloading model… " + m.split(":")[1] + "%" : "2. On-device model not downloaded";
+  $("b-mdl").style.display = m === "missing" ? "block" : "none";
+  if (m.startsWith("downloading")) setTimeout(refreshSetup, 1500);
+}
+$("b-svc").onclick = () => window.SkimSetup.openAccessibility();
+$("b-mdl").onclick = () => { window.SkimSetup.downloadModel(); setTimeout(refreshSetup, 300); };
+window.__skimSetup = err => { if (err) { out.className = "err"; out.textContent = "Model download failed: " + err; } refreshSetup(); };
+refreshSetup();
 window.__skimCheck();
 // iOS share extension hands text/links over as skim://share?text=...
 const onUrl = urls => (urls || []).forEach(u => {

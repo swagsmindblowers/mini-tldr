@@ -20,9 +20,27 @@ class MainActivity : TauriActivity() {
     fun take(): String? = pending.also { pending = null }
   }
 
+  // Setup for the floating-bubble mode: accessibility permission + on-device model.
+  inner class Setup {
+    @JavascriptInterface fun model(): String = LocalSummarizer.status(this@MainActivity)
+    @JavascriptInterface fun service(): Boolean {
+      val on = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+      return on.contains("$packageName/")
+    }
+    @JavascriptInterface fun openAccessibility() {
+      startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    @JavascriptInterface fun downloadModel() {
+      LocalSummarizer.download(this@MainActivity) { err ->
+        web?.post { web?.evaluateJavascript("window.__skimSetup&&window.__skimSetup(${JSONObject.quote(err ?: "")})", null) }
+      }
+    }
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     web = webView
     webView.addJavascriptInterface(Bridge(), "SkimShare")
+    webView.addJavascriptInterface(Setup(), "SkimSetup")
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
