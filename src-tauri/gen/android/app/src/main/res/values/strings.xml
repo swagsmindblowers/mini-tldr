@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">"Skim"</string>
     <string name="main_activity_title">"Skim"</string>
-    <string name="a11y_description">Reads the text on your screen only when you tap the Skim bubble, and summarizes it on your device.</string>
+    <string name="a11y_description">Only when you tap the Skim bubble: scrolls the page you are viewing, reads its text, and summarizes it on your device.</string>
 </resources>

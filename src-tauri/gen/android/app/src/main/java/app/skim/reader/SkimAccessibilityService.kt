@@ -1,143 +1,421 @@
 package app.skim.reader
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
- * Floating Skim bubble drawn over every app. Tapping it reads the visible text of the foreground
- * window and shows an on-device TLDR in a card. Nothing is read until the bubble is tapped.
+ * Floating Skim bubble drawn over every app. Tapping it scrolls the page you are viewing, reads its
+ * text and shows an on-device TLDR in a bottom card. Nothing is read until the bubble is tapped.
  */
 class SkimAccessibilityService : AccessibilityService() {
+  companion object {
+    @Volatile var instance: SkimAccessibilityService? = null
+    private const val MAX_PASSES = 60
+    private const val MAX_CHARS = 40_000
+    private const val MAX_READ_MS = 25_000L
+  }
+
   private val ui = Handler(Looper.getMainLooper())
   private lateinit var wm: WindowManager
   private var bubble: TextView? = null
-  private var card: View? = null
-  private var cardText: TextView? = null
-  private var busy = false
+  private var card: Card? = null
+  @Volatile private var busy = false
+  @Volatile private var cancelled = false
+  @Volatile private var reading = false
+  private var lastPage = ""
+  private var lastApp = ""
+  private var lastText = ""
 
   override fun onServiceConnected() {
+    instance = this
     wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    addBubble()
+    showBubble()
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
   override fun onInterrupt() {}
-  override fun onDestroy() { bubble?.let { runCatching { wm.removeView(it) } }; dismissCard(); super.onDestroy() }
+  override fun onDestroy() {
+    instance = null; cancelled = true
+    removeBubble(); card?.let { runCatching { wm.removeView(it.root) } }; card = null
+    super.onDestroy()
+  }
 
   private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-  private fun params(w: Int, h: Int) = WindowManager.LayoutParams(
-    w, h, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-    PixelFormat.TRANSLUCENT
+  private fun params(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(
+    w, h, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, flags, PixelFormat.TRANSLUCENT
   ).apply { gravity = Gravity.TOP or Gravity.START }
 
-  private fun addBubble() {
-    val size = dp(44)
+  // ---- palette -------------------------------------------------------------------------------
+
+  private class Pal(val bg: Int, val text: Int, val sub: Int, val line: Int, val chip: Int)
+
+  private fun pal(): Pal {
+    val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    return if (night) Pal(0xFF1E1F22.toInt(), 0xFFEDEDED.toInt(), 0xFF9AA0A6.toInt(), 0xFF3A3B3F.toInt(), 0xFF2B2C30.toInt())
+    else Pal(0xFFFFFFFF.toInt(), 0xFF1B1B1F.toInt(), 0xFF6B6F76.toInt(), 0xFFE3E5E8.toInt(), 0xFFF2F3F5.toInt())
+  }
+
+  // ---- bubble --------------------------------------------------------------------------------
+
+  fun showBubble() {
+    if (bubble != null) return
+    val size = dp(40)
+    val sw = resources.displayMetrics.widthPixels
     val b = TextView(this).apply {
-      text = "S"; setTextColor(Color.WHITE); textSize = 18f; gravity = Gravity.CENTER
-      background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xE6222222.toInt()) }
-      alpha = 0.85f
+      text = "S"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+      typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; alpha = 0.7f
+      background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xF0111111.toInt()); setStroke(dp(1), 0x55FFFFFF) }
     }
-    val lp = params(size, size).apply { x = resources.displayMetrics.widthPixels - size; y = dp(220) }
+    val lp = params(size, size, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE).apply { x = sw - size; y = dp(220) }
     var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+    val hide = Runnable {
+      removeBubble()
+      Toast.makeText(this, "Skim hidden. Open the Skim app to bring it back.", Toast.LENGTH_LONG).show()
+    }
     b.setOnTouchListener { _, ev ->
       when (ev.action) {
-        MotionEvent.ACTION_DOWN -> { sx = ev.rawX; sy = ev.rawY; ox = lp.x; oy = lp.y; moved = false }
+        MotionEvent.ACTION_DOWN -> { sx = ev.rawX; sy = ev.rawY; ox = lp.x; oy = lp.y; moved = false; b.alpha = 1f; ui.postDelayed(hide, 800) }
         MotionEvent.ACTION_MOVE -> {
-          if (Math.abs(ev.rawX - sx) > dp(6) || Math.abs(ev.rawY - sy) > dp(6)) moved = true
-          if (moved) { lp.x = ox + (ev.rawX - sx).toInt(); lp.y = oy + (ev.rawY - sy).toInt(); wm.updateViewLayout(b, lp) }
+          if (Math.abs(ev.rawX - sx) > dp(6) || Math.abs(ev.rawY - sy) > dp(6)) { moved = true; ui.removeCallbacks(hide) }
+          if (moved) { lp.x = ox + (ev.rawX - sx).toInt(); lp.y = oy + (ev.rawY - sy).toInt(); runCatching { wm.updateViewLayout(b, lp) } }
         }
-        MotionEvent.ACTION_UP -> if (!moved) onBubbleTap()
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+          ui.removeCallbacks(hide); b.alpha = 0.7f
+          if (moved) snap(b, lp, size)
+          else if (ev.action == MotionEvent.ACTION_UP) { b.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); onBubbleTap() }
+        }
       }
       true
     }
     wm.addView(b, lp); bubble = b
   }
 
+  private fun snap(b: View, lp: WindowManager.LayoutParams, size: Int) {
+    val sw = resources.displayMetrics.widthPixels
+    val target = if (lp.x + size / 2 < sw / 2) 0 else sw - size
+    ValueAnimator.ofInt(lp.x, target).apply {
+      duration = 180
+      addUpdateListener { lp.x = it.animatedValue as Int; runCatching { wm.updateViewLayout(b, lp) } }
+      start()
+    }
+  }
+
+  private fun removeBubble() { bubble?.let { runCatching { wm.removeView(it) } }; bubble = null }
+
+  // ---- flow ----------------------------------------------------------------------------------
+
   private fun onBubbleTap() {
     if (busy) return
-    showCard("Reading the page…")
+    startRun(detailed = false, reuse = false)
+  }
+
+  private fun startRun(detailed: Boolean, reuse: Boolean) {
+    if (busy) return
+    val cd = ensureCard()
+    cd.reset()
     if (!LocalSummarizer.ready(this)) {
-      setCard("The on-device model isn't downloaded yet. Open the Skim app and tap “Download model”."); return
+      cd.status("The on-device model isn't downloaded yet. Open Skim and tap “Download model”.", false); return
     }
-    val text = captureScreenText()
-    if (text.length < 80) { setCard("Couldn't find readable text on this screen."); return }
-    busy = true
-    setCard("Summarizing on your device…")
+    busy = true; cancelled = false
     Thread {
       try {
-        LocalSummarizer.summarize(this, text) { t, _ -> ui.post { setCard(t.trim()) } }
+        val page = if (reuse && lastPage.isNotEmpty()) lastPage else {
+          reading = true
+          ui.post { card?.status("Reading page…", true) }
+          readFullPage { n -> ui.post { card?.status("Reading page… $n screens", true) } }.also { reading = false }
+        }
+        if (cancelled) return@Thread
+        if (page.length < 80) { ui.post { card?.status("Couldn't find readable text on this screen.", false) }; return@Thread }
+        lastPage = page
+        ui.post { card?.subtitle("$lastApp · ${page.length / 1000 + 1}k characters read") }
+        LocalSummarizer.summarize(this, page, detailed, { cancelled },
+          { stage -> ui.post { if (card?.hasText == false) card?.status(stage, true) } },
+          { text -> ui.post { lastText = text.trim(); card?.render(SummaryFormatter.parse(lastText), text) } })
+        if (!cancelled) ui.post { card?.done() }
       } catch (e: Throwable) {
-        ui.post { setCard("Summary failed: ${e.message}") }
-      } finally { busy = false }
+        ui.post { card?.status("Summary failed: ${e.message ?: e.javaClass.simpleName}", false) }
+      } finally { reading = false; busy = false }
     }.start()
   }
 
-  // ---- capture -------------------------------------------------------------------------------
+  // ---- reading the whole page ----------------------------------------------------------------
 
-  private fun captureScreenText(): String {
-    val root = rootInActiveWindow ?: return ""
-    val sb = StringBuilder(); var last = ""
+  private fun readFullPage(progress: (Int) -> Unit): String {
+    val acc = PageAccumulator()
+    val start = SystemClock.uptimeMillis()
+    lastApp = appLabel(rootInActiveWindow?.packageName?.toString())
+    acc.add(visibleLines())
+    var passes = 0; var noGain = 0; var usedSwipe = false
+    while (!cancelled && passes < MAX_PASSES && acc.chars < MAX_CHARS && SystemClock.uptimeMillis() - start < MAX_READ_MS) {
+      var ok = scrollOnce(true)
+      if (!ok && passes == 0) { ok = swipe(true); usedSwipe = ok }
+      if (!ok) break
+      passes++; progress(passes + 1)
+      Thread.sleep(300)
+      val added = acc.add(visibleLines())
+      if (added == 0) { if (++noGain >= 2) break } else noGain = 0
+    }
+    // put the user back where they were
+    for (i in 0 until passes) {
+      val ok = if (usedSwipe) swipe(false) else scrollOnce(false)
+      if (!ok) break
+      Thread.sleep(40)
+    }
+    return acc.text()
+  }
+
+  private fun appLabel(pkg: String?): String = try {
+    if (pkg == null) "This page" else packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+  } catch (e: Exception) { "This page" }
+
+  private fun scrollOnce(forward: Boolean): Boolean {
+    val root = rootInActiveWindow ?: return false
+    val s = findScroller(root) ?: return false
+    return s.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+  }
+
+  /** Largest visible scrollable node (the page body, not a tab strip). */
+  private fun findScroller(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    var best: AccessibilityNodeInfo? = null; var bestArea = 0L
+    val r = Rect()
     fun walk(n: AccessibilityNodeInfo?, depth: Int) {
       if (n == null || depth > 60 || !n.isVisibleToUser) return
-      if (n.packageName == packageName) return
-      val id = n.viewIdResourceName ?: ""
-      val skip = n.isEditable || id.contains("url_bar") || id.contains("toolbar") || id.contains("omnibox")
-      if (!skip) {
-        val t = (n.text ?: "").toString().trim()
-        if (t.length >= 2 && t != last) { sb.append(t).append('\n'); last = t }
+      if (n.isScrollable && n.className?.toString()?.contains("Horizontal") != true) {
+        n.getBoundsInScreen(r)
+        val area = r.width().toLong() * r.height()
+        if (area > bestArea) { bestArea = area; best = n }
       }
       for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
     }
     walk(root, 0)
-    return sb.toString()
+    return best
+  }
+
+  private fun swipe(forward: Boolean): Boolean {
+    val m = resources.displayMetrics
+    val x = m.widthPixels / 2f
+    val y1 = m.heightPixels * (if (forward) 0.62f else 0.25f)
+    val y2 = m.heightPixels * (if (forward) 0.25f else 0.62f)
+    val path = Path().apply { moveTo(x, y1); lineTo(x, y2) }
+    val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
+    val latch = CountDownLatch(1); var ok = false
+    val cb = object : GestureResultCallback() {
+      override fun onCompleted(d: GestureDescription?) { ok = true; latch.countDown() }
+      override fun onCancelled(d: GestureDescription?) { latch.countDown() }
+    }
+    ui.post { dispatchGesture(g, cb, null) }
+    latch.await(2, TimeUnit.SECONDS)
+    return ok
+  }
+
+  private fun visibleLines(): List<String> {
+    val root = rootInActiveWindow ?: return emptyList()
+    val out = ArrayList<String>()
+    fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+      if (n == null || depth > 60 || !n.isVisibleToUser) return
+      if (n.packageName?.toString() == packageName) return
+      val id = n.viewIdResourceName ?: ""
+      val skip = n.isEditable || id.contains("url_bar") || id.contains("toolbar") || id.contains("omnibox")
+      if (!skip) {
+        val t = (n.text ?: "").toString().trim()
+        if (t.length >= 2) out.add(t)
+      }
+      for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+    }
+    walk(root, 0)
+    return out
   }
 
   // ---- card ----------------------------------------------------------------------------------
 
-  private fun showCard(initial: String) {
-    if (card != null) { setCard(initial); return }
-    val tv = TextView(this).apply { setTextColor(Color.WHITE); textSize = 14f; setPadding(dp(14), dp(8), dp(14), dp(14)); text = initial }
-    fun btn(label: String, onClick: () -> Unit) = TextView(this).apply {
-      text = label; setTextColor(0xFFBBBBBB.toInt()); textSize = 13f; setPadding(dp(12), dp(10), dp(12), dp(4)); setOnClickListener { onClick() }
+  private class MaxHeightScroll(c: Context, val maxH: Int) : ScrollView(c) {
+    override fun onMeasure(w: Int, h: Int) {
+      super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST))
     }
-    val header = LinearLayout(this).apply {
-      orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
-      addView(btn("copy") {
-        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Skim", tv.text))
-      })
-      addView(btn("✕") { dismissCard() })
-    }
-    val box = LinearLayout(this).apply {
-      orientation = LinearLayout.VERTICAL
-      background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(0xF2202020.toInt()) }
-      addView(header)
-      addView(ScrollView(this@SkimAccessibilityService).apply { addView(tv) },
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-    }
-    val m = resources.displayMetrics
-    val lp = params(m.widthPixels - dp(24), (m.heightPixels * 0.42).toInt()).apply { x = dp(12); y = dp(48) }
-    wm.addView(box, lp); card = box; cardText = tv
   }
 
-  private fun setCard(t: String) { cardText?.text = t }
+  private fun ensureCard(): Card {
+    card?.let { return it }
+    val c = Card(pal())
+    wm.addView(c.root, c.lp)
+    c.root.alpha = 0f; c.root.translationY = dp(40).toFloat()
+    c.root.animate().alpha(1f).translationY(0f).setDuration(180).start()
+    card = c
+    return c
+  }
 
-  private fun dismissCard() { card?.let { runCatching { wm.removeView(it) } }; card = null; cardText = null }
+  private fun dismissCard() {
+    cancelled = true
+    val c = card ?: return
+    card = null
+    c.root.animate().alpha(0f).translationY(dp(40).toFloat()).setDuration(160)
+      .withEndAction { runCatching { wm.removeView(c.root) } }.start()
+  }
+
+  private fun textBtn(label: String, color: Int, weight: Float = 0f, onClick: () -> Unit) = TextView(this).apply {
+    text = label; setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+    gravity = Gravity.CENTER; setPadding(dp(10), dp(10), dp(10), dp(10)); setOnClickListener { onClick() }
+    layoutParams = LinearLayout.LayoutParams(if (weight > 0) 0 else ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
+  }
+
+  private inner class Card(val p: Pal) {
+    private val c: Context = this@SkimAccessibilityService
+    val root = LinearLayout(c)
+    private val sub = TextView(c)
+    private val statusRow = LinearLayout(c)
+    private val statusText = TextView(c)
+    private val label = TextView(c)
+    private val tldr = TextView(c)
+    private val bullets = TextView(c)
+    private val chip = TextView(c)
+    private val actions = LinearLayout(c)
+    val lp: WindowManager.LayoutParams
+    var hasText = false
+
+    init {
+      val r = dp(20).toFloat()
+      root.orientation = LinearLayout.VERTICAL
+      root.background = GradientDrawable().apply {
+        cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f); setColor(p.bg); setStroke(dp(1), p.line)
+      }
+      root.setPadding(dp(20), dp(8), dp(20), dp(20))
+
+      // header: drag handle + app/progress subtitle + close; swipe down on it to dismiss
+      val header = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+      header.addView(View(c).apply {
+        background = GradientDrawable().apply { cornerRadius = dp(2).toFloat(); setColor(p.line) }
+      }, LinearLayout.LayoutParams(dp(36), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(6) })
+      val titleRow = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+      sub.setTextColor(p.sub); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); sub.text = "Skim"
+      titleRow.addView(sub, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+      titleRow.addView(textBtn("✕", p.sub) { dismissCard() })
+      header.addView(titleRow)
+      var downY = 0f
+      header.setOnTouchListener { _, ev ->
+        when (ev.action) {
+          MotionEvent.ACTION_DOWN -> downY = ev.rawY
+          MotionEvent.ACTION_MOVE -> root.translationY = Math.max(0f, ev.rawY - downY)
+          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+            if (ev.rawY - downY > dp(70)) dismissCard() else root.animate().translationY(0f).setDuration(120).start()
+        }
+        true
+      }
+      root.addView(header)
+
+      // status row (spinner + stage + stop)
+      statusRow.orientation = LinearLayout.HORIZONTAL; statusRow.gravity = Gravity.CENTER_VERTICAL
+      statusRow.addView(ProgressBar(c, null, android.R.attr.progressBarStyleSmall), LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(10) })
+      statusText.setTextColor(p.text); statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      statusRow.addView(statusText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+      statusRow.addView(textBtn("Stop", p.sub) { dismissCard() })
+      root.addView(statusRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+
+      // result content
+      val content = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+      label.text = "TL;DR"; label.setTextColor(p.sub); label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); label.letterSpacing = 0.1f
+      tldr.setTextColor(p.text); tldr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); tldr.typeface = Typeface.DEFAULT_BOLD
+      bullets.setTextColor(p.text); bullets.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); bullets.setLineSpacing(dp(3).toFloat(), 1f)
+      chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); chip.setPadding(dp(12), dp(6), dp(12), dp(6))
+      content.addView(label)
+      content.addView(tldr, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+      content.addView(bullets, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+      content.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
+      val maxH = (resources.displayMetrics.heightPixels * 0.5).toInt()
+      root.addView(MaxHeightScroll(c, maxH).apply { addView(content) },
+        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+      // actions
+      actions.orientation = LinearLayout.HORIZONTAL
+      actions.addView(textBtn("Copy", p.text, 1f) {
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Skim", lastText))
+        Toast.makeText(c, "Copied", Toast.LENGTH_SHORT).show()
+      })
+      actions.addView(textBtn("Share", p.text, 1f) {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, lastText), "Share summary")
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      })
+      actions.addView(textBtn("Longer", p.text, 1f) { startRun(detailed = true, reuse = true) })
+      actions.addView(textBtn("Redo", p.text, 1f) { startRun(detailed = false, reuse = false) })
+      root.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+      // tap outside to dismiss (but not while we are scrolling the page underneath)
+      root.setOnTouchListener { _, ev ->
+        if (ev.action == MotionEvent.ACTION_OUTSIDE && !reading) { dismissCard(); true } else false
+      }
+
+      lp = WindowManager.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+        PixelFormat.TRANSLUCENT
+      ).apply { gravity = Gravity.BOTTOM }
+      reset()
+    }
+
+    fun reset() {
+      hasText = false; lastText = ""
+      label.visibility = View.GONE; tldr.visibility = View.GONE; bullets.visibility = View.GONE
+      chip.visibility = View.GONE; actions.visibility = View.GONE
+      status("Starting…", true)
+    }
+
+    fun subtitle(s: String) { sub.text = s }
+
+    fun status(msg: String, spinning: Boolean) {
+      statusRow.visibility = View.VISIBLE
+      statusRow.getChildAt(0).visibility = if (spinning) View.VISIBLE else View.GONE
+      statusRow.getChildAt(2).visibility = if (spinning) View.VISIBLE else View.GONE
+      statusText.text = msg
+    }
+
+    fun render(pr: SummaryFormatter.Parsed, raw: String) {
+      hasText = true
+      statusRow.visibility = View.GONE
+      label.visibility = View.VISIBLE
+      tldr.visibility = View.VISIBLE; tldr.text = if (pr.tldr.isEmpty()) raw.trim() else pr.tldr
+      bullets.visibility = if (pr.bullets.isEmpty()) View.GONE else View.VISIBLE
+      bullets.text = pr.bullets.joinToString("\n") { "•  $it" }
+      if (pr.verdict != null) {
+        val col = when (pr.verdict) { "Read it" -> 0xFF2E7D32.toInt(); "Skim it" -> 0xFFB26A00.toInt(); else -> 0xFFC62828.toInt() }
+        chip.visibility = View.VISIBLE
+        chip.text = if (pr.reason != null) "${pr.verdict} · ${pr.reason}" else pr.verdict
+        chip.setTextColor(col)
+        chip.background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor((col and 0x00FFFFFF) or 0x22000000) }
+      } else chip.visibility = View.GONE
+    }
+
+    fun done() { actions.visibility = View.VISIBLE }
+  }
 }

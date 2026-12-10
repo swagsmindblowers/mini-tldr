@@ -43,6 +43,11 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(Setup(), "SkimSetup")
   }
 
+  override fun onResume() {
+    super.onResume()
+    SkimAccessibilityService.instance?.showBubble()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     stash(intent)
