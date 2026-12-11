@@ -110,7 +110,7 @@ object LocalSummarizer {
       for ((i, part) in picked.withIndex()) {
         if (isCancelled()) return
         onStage("Summarizing part ${i + 1}/${picked.size}…")
-        parts.add(e.generateResponse(chat("You condense text.", "Text:\n$part\n\nState the main points of this text in at most 2 short sentences. Ignore menus, ads and cookie banners."))))
+        parts.add(e.generateResponse(chat("You condense text.", "Text:\n$part\n\nState the main points of this text in at most 2 short sentences. Ignore menus, ads and cookie banners.")))
       }
       parts.joinToString("\n")
     }
