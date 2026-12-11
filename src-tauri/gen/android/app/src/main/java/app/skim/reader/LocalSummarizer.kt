@@ -6,21 +6,28 @@ import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** Tiny on-device model via MediaPipe LLM Inference. The model file is downloaded once, not bundled. */
 object LocalSummarizer {
-  /** A downloadable on-device model. [urls] are tried in order; each is (url, contextTokens). */
-  data class Model(val id: String, val name: String, val desc: String, val sizeMb: Int, val file: String, val urls: List<Pair<String, Int>>)
+  /** A downloadable on-device model. [urls] are tried in order; each file is pinned to a commit and verified by SHA-256. */
+  data class Src(val url: String, val ctx: Int, val sha256: String)
+  data class Model(val id: String, val name: String, val desc: String, val sizeMb: Int, val file: String, val urls: List<Src>)
 
   private const val HF = "https://huggingface.co/litert-community"
-  // Public (ungated) LiteRT builds of Qwen2.5-Instruct.
+  // Public (ungated) LiteRT builds of Qwen2.5-Instruct, pinned to a commit so the checksums below stay valid.
+  private const val REV_05 = "49bfd323c25c9dae2118906e1f3ffd16e0729b13"
+  private const val REV_15 = "60257f9f1d00ca1f24cc5ce3b829b4139be1ca2b"
   val MODELS = listOf(
     Model("small", "Small (fast)", "Qwen2.5 0.5B. Quick and light, but short answers and a short memory.", 600, "model.task",
-      listOf("$HF/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task" to 1280)),
+      listOf(Src("$HF/Qwen2.5-0.5B-Instruct/resolve/$REV_05/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task", 1280,
+        "e608953f169aeb1bd7b9155fec2559825e08453fc209b84eda3a781ed0452fd2"))),
     Model("large", "Large (smarter)", "Qwen2.5 1.5B. Better summaries and chat, longer memory. Needs a phone with 6 GB+ RAM; slower.", 1650, "model_large.task",
       listOf(
-        "$HF/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task" to 4096,
-        "$HF/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task" to 1280
+        Src("$HF/Qwen2.5-1.5B-Instruct/resolve/$REV_15/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task", 4096,
+          "82968d0a6c3872cf016fdbcfc591571605f4c7fd2b0f64d2533df502cc6596b3"),
+        Src("$HF/Qwen2.5-1.5B-Instruct/resolve/$REV_15/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task", 1280,
+          "8d867a7c93a6acf2892f08e0174e2f6f351ad256b7e3cfb6d6cd9c89794b42e0")
       ))
   )
 
@@ -36,7 +43,7 @@ object LocalSummarizer {
   }
 
   /** Context window (tokens) of the downloaded file for [m]. */
-  fun ctxOf(c: Context, m: Model): Int = c.getSharedPreferences(PREFS_MODEL, 0).getInt("ctx_" + m.id, m.urls[0].second)
+  fun ctxOf(c: Context, m: Model): Int = c.getSharedPreferences(PREFS_MODEL, 0).getInt("ctx_" + m.id, m.urls[0].ctx)
   /** Context window of the active model; sizes every prompt. */
   fun ctx(c: Context): Int = ctxOf(c, active(c))
   private fun chunkChars(c: Context) = if (ctx(c) >= 3000) 5000 else 2400
@@ -46,6 +53,8 @@ object LocalSummarizer {
   @Volatile private var llm: LlmInference? = null
   @Volatile var downloadingId: String? = null
   @Volatile var progress = 0 // percent
+
+  fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 
   fun fileOf(c: Context, m: Model) = File(c.filesDir, m.file)
   fun modelFile(c: Context) = fileOf(c, active(c))
@@ -74,21 +83,24 @@ object LocalSummarizer {
       val tmp = File(c.filesDir, m.file + ".part")
       var err: String? = null
       var chosenCtx = 0
-      for ((url, ctx) in m.urls) {
+      for (src in m.urls) {
+        val (url, ctx) = src.url to src.ctx
         try {
           val conn = URL(url).openConnection() as HttpURLConnection
           conn.instanceFollowRedirects = true
           if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode} for ${url.substringAfterLast('/')}")
           val total = conn.contentLengthLong
+          val sha = MessageDigest.getInstance("SHA-256")
           conn.inputStream.use { i ->
             tmp.outputStream().use { o ->
               val buf = ByteArray(256 * 1024); var n = 0L; var r: Int
               while (i.read(buf).also { r = it } > 0) {
-                o.write(buf, 0, r); n += r
+                o.write(buf, 0, r); sha.update(buf, 0, r); n += r
                 if (total > 0) progress = (n * 100 / total).toInt()
               }
             }
           }
+          if (hex(sha.digest()) != src.sha256) throw Exception("Download is corrupted (checksum mismatch). Try again.")
           if (!tmp.renameTo(fileOf(c, m))) throw Exception("Could not save the model.")
           chosenCtx = ctx; err = null; break
         } catch (e: Exception) {
@@ -143,7 +155,7 @@ object LocalSummarizer {
   }
 
   fun chat(system: String, user: String) =
-    "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
+    "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n${ChatPrompt.sanitize(user)}<|im_end|>\n<|im_start|>assistant\n"
 
   // ---- user-configurable style ---------------------------------------------------------------
 

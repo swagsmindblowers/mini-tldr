@@ -27,7 +27,10 @@ object ChatPrompt {
     return picked.joinToString(" … ") { chunks[it] }.take(max)
   }
 
-  private fun turn(role: String, text: String) = "<|im_start|>$role\n$text<|im_end|>\n"
+  /** Removes chat-template control tokens (<|im_start|>, <|endoftext|>...) so page text or messages can't forge turns. */
+  fun sanitize(t: String) = t.replace(Regex("<\\|[^|>\\n]{1,32}\\|>"), "")
+
+  private fun turn(role: String, text: String) = "<|im_start|>$role\n${sanitize(text)}<|im_end|>\n"
 
   /** [history] ends with the newest user message. Oldest turns are dropped first to fit the budget. */
   fun build(history: List<Msg>, page: String?, ctx: Int = 1280): String {
@@ -36,7 +39,7 @@ object ChatPrompt {
     val question = history.lastOrNull { it.role == "user" }?.text ?: ""
     val excerpt = if (page.isNullOrBlank()) "" else relevantExcerpt(page, question, (PAGE_CHARS * k).toInt(), if (k >= 2) 4 else 2)
     val system = if (excerpt.isEmpty()) PERSONA
-      else PERSONA + "\nThe user is asking about a web page they just read. Relevant part of the page:\n\"\"\"\n$excerpt\n\"\"\"\nUse it to answer; if the answer is not there, say so."
+      else PERSONA + "\nThe user is asking about a web page they just read. Relevant part of the page:\n\"\"\"\n${sanitize(excerpt)}\n\"\"\"\nUse it to answer; if the answer is not there, say so."
     val kept = ArrayList<Msg>()
     var used = 0
     for (m in history.asReversed()) {

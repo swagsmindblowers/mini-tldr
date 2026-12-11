@@ -6,3 +6,5 @@ src-tauri/gen/android/buildSrc/.gradle
 src-tauri/gen/android/local.properties
 src-tauri/gen/android/app/src/main/jniLibs
 src-tauri/gen/android/app/tauri.*
+*.keystore
+*.jks
