@@ -69,10 +69,29 @@ object LocalSummarizer {
   private fun chat(system: String, user: String) =
     "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
 
-  private fun finalSys(detailed: Boolean) =
-    "You write concise TL;DRs. Format exactly: first line 'TL;DR: <one sentence>', then " +
-      (if (detailed) "5 to 8 short bullet lines" else "up to 4 short bullet lines") +
-      " starting with '- ', then a last line 'Verdict: Read it | Skim it | Skip it - <short reason>'. Ignore menus, ads and cookie banners."
+  // ---- user-configurable style ---------------------------------------------------------------
+
+  private const val PREFS = "skim_prefs"
+  val PRESETS = linkedMapOf(
+    "tldr" to "Write a TL;DR of the text. Reply in this exact shape:\nTL;DR: <ONE sentence, max 25 words>\n- <key point, max 12 words>\n- <key point, max 12 words>\n- <key point, max 12 words>\nVerdict: <Read it, Skim it or Skip it> - <max 8 words>",
+    "short" to "Summarize the text in ONE sentence of at most 20 words. Output only that sentence.",
+    "bullets" to "List the 5 most important points from the text as short bullets, each starting with '- ' and under 15 words. No introduction.",
+    "eli5" to "Explain what the text says in 2 or 3 very simple sentences, as if to a 10 year old.",
+    "actions" to "List what the reader should do or remember after reading the text, as short bullets starting with '- '. If there is nothing to do, write 'Nothing to do.'"
+  )
+
+  fun style(c: Context): String = c.getSharedPreferences(PREFS, 0).getString("style", "tldr") ?: "tldr"
+  fun custom(c: Context): String = c.getSharedPreferences(PREFS, 0).getString("custom", "") ?: ""
+  fun saveStyle(c: Context, style: String, custom: String) {
+    c.getSharedPreferences(PREFS, 0).edit().putString("style", style).putString("custom", custom.take(600)).apply()
+  }
+
+  /** The instruction the model gets after the page text (small models follow the last thing they read). */
+  private fun instruction(c: Context, detailed: Boolean): String {
+    val custom = custom(c).trim()
+    val base = if (style(c) == "custom" && custom.isNotEmpty()) custom else PRESETS[style(c)] ?: PRESETS["tldr"]!!
+    return if (detailed) "$base\nBe more thorough: cover more of the text and use up to twice as many points." else base
+  }
 
   /**
    * Streams the summary through [onText] (cumulative text). Blocking; call off the main thread.
@@ -91,7 +110,7 @@ object LocalSummarizer {
       for ((i, part) in picked.withIndex()) {
         if (isCancelled()) return
         onStage("Summarizing part ${i + 1}/${picked.size}…")
-        parts.add(e.generateResponse(chat("Summarize the key points in at most 3 short sentences. Ignore menus and ads.", part)))
+        parts.add(e.generateResponse(chat("You condense text.", "Text:\n$part\n\nState the main points of this text in at most 2 short sentences. Ignore menus, ads and cookie banners."))))
       }
       parts.joinToString("\n")
     }
@@ -99,7 +118,8 @@ object LocalSummarizer {
     onStage("Writing the summary…")
     val acc = StringBuilder()
     val lock = Object(); var finished = false
-    e.generateResponseAsync(chat(finalSys(detailed), material)) { partial, done ->
+    val user = "Text:\n${material.take(3200)}\n\n${instruction(c, detailed)}"
+    e.generateResponseAsync(chat("You are a precise assistant that summarizes text. Follow the instructions exactly and never add anything else. Ignore menus, ads and cookie banners.", user)) { partial, done ->
       acc.append(partial)
       if (!isCancelled()) onText(acc.toString())
       if (done) synchronized(lock) { finished = true; lock.notifyAll() }

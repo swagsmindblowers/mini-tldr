@@ -10,6 +10,7 @@
   #out { flex: 1; overflow: auto; white-space: pre-wrap; margin-top: 8px; }
   #out:first-line { font-weight: 600; }
   #settings { display: none; flex-direction: column; gap: 8px; margin-top: 8px; }
+  select { font: inherit; padding: 6px; border-radius: 6px; background: Field; color: FieldText; border: 1px solid GrayText; }
   input, textarea { font: inherit; padding: 6px; border: 1px solid GrayText; border-radius: 6px; background: Field; color: FieldText; }
   .err { color: #c33; }
   #setup { display: none; flex-direction: column; gap: 10px; margin: 10px 0; }
@@ -38,6 +39,19 @@
     <progress id="p-mdl" max="100" value="0" style="display:none"></progress>
     <button class="cta" id="b-mdl">Download model</button></div></div>
   <div class="step" id="st3"><span class="n">3</span><div class="b">
+    <b>How should summaries look?</b>
+    <select id="style">
+      <option value="tldr">TL;DR + 3 points + verdict</option>
+      <option value="short">One sentence only</option>
+      <option value="bullets">5 bullet points</option>
+      <option value="eli5">Explain it simply</option>
+      <option value="actions">What should I do?</option>
+      <option value="custom">My own instructions…</option>
+    </select>
+    <textarea id="custom" rows="3" style="display:none" placeholder="e.g. Summarize in 2 sentences, plain language, no jargon. Mention any prices or dates."></textarea>
+    <small id="stylehint"></small>
+  </div></div>
+  <div class="step" id="st3x"><span class="n">4</span><div class="b">
     <b>Try it</b><small>Open any article or page, then tap the round “S” bubble. Drag it to an edge; long-press it to hide.</small></div></div>
 </div>
 <details id="adv"><summary>Advanced: paste text or add a Claude key</summary>
@@ -81,7 +95,7 @@ window.__skimCheck = () => {
 addEventListener("visibilitychange", () => { if (!document.hidden) { window.__skimCheck(); refreshSetup(); } });
 function refreshSetup() {
   const S = window.SkimSetup; if (!S) return;
-  $("setup").style.display = "flex";
+  $("setup").style.display = "flex"; initStyle();
   const svc = S.service(), m = S.model();
   $("st1").className = "step" + (svc ? " ok" : "");
   $("s-svc").textContent = svc ? "✓ Skim can read the page" : "Allow Skim to read the page";
@@ -93,6 +107,16 @@ function refreshSetup() {
   $("b-mdl").style.display = m === "missing" ? "block" : "none";
   $("out").style.display = "none";
   if (dl) setTimeout(refreshSetup, 1500);
+}
+let styleInit = false;
+function initStyle() {
+  const S = window.SkimSetup; if (!S || styleInit) return; styleInit = true;
+  const cur = JSON.parse(S.getStyle());
+  $("style").value = cur.style; $("custom").value = cur.custom;
+  const show = () => { $("custom").style.display = $("style").value === "custom" ? "block" : "none";
+    $("stylehint").textContent = $("style").value === "custom" ? "Tell it what you want. Saved when you tap away." : "Applies to the next summary. Tap “Redo” on a card to re-run."; };
+  const save = () => { S.saveStyle($("style").value, $("custom").value); show(); };
+  $("style").onchange = save; $("custom").onblur = save; show();
 }
 $("b-svc").onclick = () => window.SkimSetup.openAccessibility();
 $("b-mdl").onclick = () => { window.SkimSetup.downloadModel(); setTimeout(refreshSetup, 300); };

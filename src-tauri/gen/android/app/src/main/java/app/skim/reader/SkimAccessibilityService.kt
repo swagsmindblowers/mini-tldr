@@ -404,6 +404,7 @@ class SkimAccessibilityService : AccessibilityService() {
       hasText = true
       statusRow.visibility = View.GONE
       label.visibility = View.VISIBLE
+      label.text = if (LocalSummarizer.style(c) == "tldr") "TL;DR" else "SUMMARY"
       tldr.visibility = View.VISIBLE; tldr.text = if (pr.tldr.isEmpty()) raw.trim() else pr.tldr
       bullets.visibility = if (pr.bullets.isEmpty()) View.GONE else View.VISIBLE
       bullets.text = pr.bullets.joinToString("\n") { "•  $it" }

@@ -27,6 +27,10 @@ class MainActivity : TauriActivity() {
       val on = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
       return on.contains("$packageName/")
     }
+    @JavascriptInterface fun getStyle(): String = JSONObject()
+      .put("style", LocalSummarizer.style(this@MainActivity)).put("custom", LocalSummarizer.custom(this@MainActivity))
+      .put("presets", JSONObject(LocalSummarizer.PRESETS as Map<*, *>)).toString()
+    @JavascriptInterface fun saveStyle(style: String, custom: String) = LocalSummarizer.saveStyle(this@MainActivity, style, custom)
     @JavascriptInterface fun openAccessibility() {
       startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
