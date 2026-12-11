@@ -1,58 +1,113 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Skim</title>
 <style>
-  :root { color-scheme: light dark; font: 14px/1.5 -apple-system, system-ui, "Segoe UI", sans-serif; }
-  body { margin: 0; padding: 14px 16px; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; background: Canvas; color: CanvasText; }
-  #bar { display: flex; justify-content: space-between; opacity: .5; font-size: 12px; -webkit-app-region: drag; }
-  button { all: unset; cursor: pointer; padding: 0 4px; }
-  #out { flex: 1; overflow: auto; white-space: pre-wrap; margin-top: 8px; }
-  #out:first-line { font-weight: 600; }
-  #settings { display: none; flex-direction: column; gap: 8px; margin-top: 8px; }
-  select { font: inherit; padding: 6px; border-radius: 6px; background: Field; color: FieldText; border: 1px solid GrayText; }
-  input, textarea { font: inherit; padding: 6px; border: 1px solid GrayText; border-radius: 6px; background: Field; color: FieldText; }
-  .err { color: #c33; }
-  #setup { display: none; flex-direction: column; gap: 10px; margin: 10px 0; }
-  #setup h2 { font-size: 17px; margin: 0; }
-  .step { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid color-mix(in srgb, GrayText 35%, transparent); border-radius: 12px; }
-  .step .n { flex: none; width: 22px; height: 22px; border-radius: 50%; background: GrayText; color: Canvas; font-size: 12px; display: grid; place-items: center; }
-  .step.ok .n { background: #2e7d32; }
-  .step .b { flex: 1; display: flex; flex-direction: column; gap: 4px; }
-  .step small { opacity: .65; }
-  .cta { background: CanvasText; color: Canvas; padding: 8px 12px; border-radius: 8px; text-align: center; margin-top: 4px; }
-  progress { width: 100%; height: 6px; }
-  details { margin-top: 8px; } summary { opacity: .6; font-size: 12px; cursor: pointer; }
-  /* tabs + chat + notes (Android) */
-  #tabs { display: none; gap: 4px; margin: 0 -16px -14px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid color-mix(in srgb, GrayText 30%, transparent); }
-  #tabs button { flex: 1; text-align: center; padding: 8px 0; border-radius: 10px; opacity: .6; font-weight: 600; }
-  #tabs button.on { opacity: 1; background: color-mix(in srgb, CanvasText 10%, transparent); }
+  :root {
+    color-scheme: light dark;
+    --bg:#fff; --fg:#1b1b1f; --muted:#5b616b; --line:#e3e5e8; --chip:#f2f3f5;
+    --accent:#0f766e; --on-accent:#fff; --ok:#2e7d32; --warn:#8a5300; --err:#b3261e;
+    font: 16px/1.5 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg:#1e1f22; --fg:#ededed; --muted:#a6acb4; --line:#3a3b3f; --chip:#2b2c30;
+    --accent:#2dd4bf; --on-accent:#0b1f1d; --ok:#7bd88f; --warn:#f2b45a; --err:#ff8a80;
+  } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px 16px; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); }
+  small { color: var(--muted); font-size: 13px; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; border-radius: 10px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .icon-btn { width: 44px; height: 44px; display: inline-grid; place-items: center; color: var(--muted); transition: color .15s, background-color .15s; }
+  .icon-btn:hover { color: var(--fg); background: var(--chip); }
+  @media (pointer: fine) { .icon-btn { width: 32px; height: 32px; } .ic { width: 18px; height: 18px; } }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+
+  #bar { display: flex; justify-content: space-between; align-items: center; min-height: 32px; }
+  .brand { font-weight: 700; letter-spacing: .02em; }
+  .tools { display: flex; gap: 2px; margin-right: -8px; }
+  #copy .ok { display: none; } #copy.done .ok { display: block; } #copy.done .cp { display: none; } #copy.done { color: var(--ok); }
+
+  #out { flex: 1; overflow: auto; margin: 8px 0; padding: 2px 0; }
+  #out.pending, #out.plain { white-space: pre-wrap; color: var(--muted); }
+  #out.plain { color: var(--fg); }
+  #out .tldr { font-size: 1.15rem; line-height: 1.35; font-weight: 650; margin: 0 0 10px; }
+  #out ul { margin: 0 0 12px; padding-left: 1.1em; display: flex; flex-direction: column; gap: 6px; }
+  #out li::marker { color: var(--accent); }
+  .verdict { display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--chip); }
+  .verdict.read { color: var(--ok); } .verdict.skim { color: var(--warn); } .verdict.skip { color: var(--err); }
+  .err { color: var(--err); }
+
+  input, textarea, select { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); width: 100%; }
+  input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offset: 0; border-color: var(--accent); }
+  textarea { resize: vertical; }
+  #settings { display: none; flex-direction: column; gap: 10px; margin-top: 10px; }
+  details { margin-top: 8px; }
+  summary { color: var(--muted); font-size: 13px; cursor: pointer; min-height: 32px; display: flex; align-items: center; border-radius: 8px; }
+  .cta { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; background: var(--accent); color: var(--on-accent); font-weight: 600; margin-top: 4px; }
+  .cta:hover { filter: brightness(1.08); }
+  .cta.quiet { background: var(--chip); color: var(--fg); }
+
+  #setup { display: none; flex-direction: column; gap: 12px; margin: 8px 0; }
+  #setup h2 { font-size: 1.2rem; margin: 0; }
+  .step { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: 14px; }
+  .step .n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--chip); font-size: 13px; font-weight: 600; display: grid; place-items: center; }
+  .step.ok .n { background: var(--ok); color: var(--bg); }
+  .step .b { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .model { border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .model.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .model .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  progress { width: 100%; height: 6px; accent-color: var(--accent); }
+
+  #tabs { display: none; gap: 4px; margin: 0 -16px -12px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  #tabs button { flex: 1; min-height: 48px; text-align: center; color: var(--muted); font-weight: 600; }
+  #tabs button.on { color: var(--fg); background: var(--chip); }
   .pane { display: none; flex: 1; min-height: 0; flex-direction: column; }
   .pane.on { display: flex; }
   #msgs { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0; }
-  .m { max-width: 88%; padding: 9px 12px; border-radius: 16px; word-wrap: break-word; }
-  .m.u { align-self: flex-end; background: CanvasText; color: Canvas; border-bottom-right-radius: 4px; }
-  .m.a { align-self: flex-start; background: color-mix(in srgb, CanvasText 8%, transparent); border-bottom-left-radius: 4px; }
-  .m code { font-family: ui-monospace, monospace; background: color-mix(in srgb, CanvasText 12%, transparent); padding: 0 4px; border-radius: 4px; }
+  .m { max-width: 88%; padding: 10px 14px; border-radius: 18px; overflow-wrap: anywhere; }
+  .m.u { align-self: flex-end; background: var(--accent); color: var(--on-accent); border-bottom-right-radius: 6px; }
+  .m.a { align-self: flex-start; background: var(--chip); border-bottom-left-radius: 6px; }
+  .m code { font-family: ui-monospace, monospace; background: color-mix(in srgb, currentColor 14%, transparent); padding: 0 4px; border-radius: 4px; }
   .cur { display: inline-block; width: 7px; height: 14px; margin-left: 2px; background: currentColor; vertical-align: -2px; animation: blink 1s steps(2) infinite; }
   @keyframes blink { to { opacity: 0; } }
-  #chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
-  .chip { padding: 6px 12px; border: 1px solid color-mix(in srgb, GrayText 40%, transparent); border-radius: 16px; font-size: 13px; }
-  #pagechip { display: none; align-self: flex-start; font-size: 12px; padding: 4px 10px; border-radius: 12px; background: color-mix(in srgb, CanvasText 8%, transparent); margin-bottom: 6px; }
+  #chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 0; }
+  .chip { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 22px; font-size: 14px; transition: border-color .15s; }
+  .chip:hover { border-color: var(--accent); }
+  #pagechip { display: none; align-self: flex-start; align-items: center; gap: 6px; font-size: 13px; padding: 2px 4px 2px 12px; border-radius: 999px; background: var(--chip); margin-bottom: 6px; }
+  #pagechip .x { width: 32px; height: 32px; display: inline-grid; place-items: center; color: var(--muted); }
   #composer { display: flex; gap: 8px; align-items: flex-end; padding-top: 6px; }
-  #q { flex: 1; resize: none; max-height: 110px; border-radius: 18px; padding: 9px 14px; }
-  #sendbtn { flex: none; width: 40px; height: 40px; border-radius: 50%; background: CanvasText; color: Canvas; display: grid; place-items: center; padding: 0; font-size: 18px; }
+  #q { flex: 1; resize: none; max-height: 110px; border-radius: 22px; padding: 11px 16px; }
+  #sendbtn { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
   #chathead { display: flex; justify-content: space-between; align-items: center; }
-  .note { display: flex; justify-content: space-between; gap: 8px; padding: 10px; border: 1px solid color-mix(in srgb, GrayText 30%, transparent); border-radius: 12px; margin-bottom: 8px; }
-  .note b { opacity: .5; margin-right: 6px; }
+  #newchat { color: var(--muted); padding: 0 8px; min-height: 44px; font-size: 14px; }
+  .note { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+  .note .t { padding: 6px 0; overflow-wrap: anywhere; }
+  .note b { color: var(--muted); margin-right: 6px; }
   #notelist, #remlist { overflow-y: auto; }
+  h3 { font-size: 1rem; margin: 0; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect width="12" height="12" x="6" y="6" rx="2" fill="currentColor"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+</svg>
 <div id="home" class="pane on" style="overflow:auto">
-<div id="bar"><span>Skim</span><span><button id="copy">copy</button><button id="gear">⚙</button></span></div>
-<div id="out">Select text anywhere and press <b id="hk"></b>.<br>Or drop a file, or paste text/URL below.</div>
+<div id="bar" data-tauri-drag-region><span class="brand" data-tauri-drag-region>Skim</span><span class="tools"><button id="copy" class="icon-btn" aria-label="Copy summary"><svg class="ic cp"><use href="#i-copy"/></svg><svg class="ic ok"><use href="#i-check"/></svg></button><button id="gear" class="icon-btn" aria-label="Settings"><svg class="ic"><use href="#i-sliders"/></svg></button></span></div>
+<div id="out" role="status" aria-live="polite">Select text anywhere and press <b id="hk"></b>.<br>Or drop a file, or paste text/URL below.</div>
 <div id="setup">
   <h2>Skim anywhere</h2>
-  <small style="opacity:.65">Tap the floating “S” on any page for an instant TLDR of the whole page. Everything runs on your phone.</small>
+  <small>Tap the floating “S” on any page for an instant TLDR of the whole page. Everything runs on your phone.</small>
   <div class="step" id="st1"><span class="n">1</span><div class="b">
     <b id="s-svc">Allow Skim to read the page</b>
     <small>Turn on “Skim” in Accessibility. If the switch is greyed out: Settings → Apps → Skim → ⋮ → Allow restricted settings.</small>
@@ -60,10 +115,10 @@
   <div class="step" id="st2"><span class="n">2</span><div class="b">
     <b id="s-mdl">Choose and download a model</b>
     <small>Runs entirely on your phone. Download once, over Wi-Fi.</small>
-    <div id="models" style="display:flex;flex-direction:column;gap:8px;margin-top:4px"></div></div></div>
+    <div id="models" style="display:flex;flex-direction:column;gap:8px"></div></div></div>
   <div class="step" id="st3"><span class="n">3</span><div class="b">
     <b>How should summaries look?</b>
-    <select id="style">
+    <select id="style" aria-label="Summary style">
       <option value="tldr">TL;DR + 3 points + verdict</option>
       <option value="short">One sentence only</option>
       <option value="bullets">5 bullet points</option>
@@ -71,33 +126,33 @@
       <option value="actions">What should I do?</option>
       <option value="custom">My own instructions…</option>
     </select>
-    <textarea id="custom" rows="3" style="display:none" placeholder="e.g. Summarize in 2 sentences, plain language, no jargon. Mention any prices or dates."></textarea>
+    <textarea id="custom" rows="3" aria-label="Your own instructions" style="display:none" placeholder="e.g. Summarize in 2 sentences, plain language, no jargon. Mention any prices or dates."></textarea>
     <small id="stylehint"></small>
   </div></div>
   <div class="step" id="st3x"><span class="n">4</span><div class="b">
     <b>Try it</b><small>Open any article or page, then tap the round “S” bubble. Drag it to an edge; long-press it to hide.</small></div></div>
 </div>
-<details id="adv"><summary>Advanced: paste text or add a Claude key</summary>
-<textarea id="paste" rows="2" placeholder="Paste text or a URL, press Enter"></textarea>
+<details id="adv"><summary id="advsum">Advanced: paste text or add a Claude key</summary>
+<label class="f" id="pastewrap" style="margin-top:8px">Summarize pasted text or a link<textarea id="paste" rows="2" placeholder="Paste here, press Enter"></textarea></label>
 <div id="settings">
-  <input id="key" type="password" placeholder="Claude API key (stored in your OS keychain)">
-  <input id="model" placeholder="model">
-  <button id="save">Save</button>
+  <label class="f">Claude API key<input id="key" type="password" autocomplete="off" placeholder="Stored in your OS keychain"></label>
+  <label class="f">Model<input id="model" placeholder="model"></label>
+  <button id="save" class="cta">Save</button>
 </div>
 </details>
 </div>
 <div id="chat" class="pane">
-  <div id="chathead"><b>Skim assistant</b><button id="newchat" style="opacity:.6">New chat</button></div>
+  <div id="chathead"><h3>Skim assistant</h3><button id="newchat">New chat</button></div>
   <div id="msgs"></div>
   <div id="chips"></div>
   <div id="pagechip"></div>
-  <div id="composer"><textarea id="q" rows="1" placeholder="Ask anything, or say “set a timer for 10 minutes”"></textarea><button id="sendbtn">↑</button></div>
+  <div id="composer"><textarea id="q" rows="1" aria-label="Message" placeholder="Ask or give a command…"></textarea><button id="sendbtn" aria-label="Send"><svg class="ic"><use href="#i-up"/></svg></button></div>
 </div>
 <div id="notes" class="pane">
-  <b>Notes</b>
-  <div style="display:flex;gap:8px;margin:8px 0"><input id="newnote" style="flex:1" placeholder="Add a note"><button id="addnote" class="cta" style="margin:0">Add</button></div>
+  <h3>Notes</h3>
+  <div style="display:flex;gap:8px;margin:8px 0"><input id="newnote" style="flex:1" aria-label="New note" placeholder="Add a note"><button id="addnote" class="cta" style="margin:0">Add</button></div>
   <div id="notelist"></div>
-  <b style="margin-top:12px">Upcoming reminders</b>
+  <h3 style="margin-top:12px">Upcoming reminders</h3>
   <div id="remlist"></div>
 </div>
 <nav id="tabs"><button data-t="home" class="on">Home</button><button data-t="chat">Chat</button><button data-t="notes">Notes</button></nav>
@@ -107,10 +162,38 @@ const out = $("out");
 const mobile = /Android|iPhone|iPad/.test(navigator.userAgent);
 if (mobile) out.innerHTML = "You can also Share any text, link, PDF or screenshot to <b>Skim</b> from any app.";
 else $("hk").textContent = navigator.platform.includes("Mac") ? "⌥S" : "Ctrl+Alt+S";
-T.event.listen("skim:reset", () => { out.style.display = "block"; out.className = ""; out.textContent = "…"; $("settings").style.display = "none"; });
-T.event.listen("skim:chunk", e => { out.textContent = out.textContent === "…" ? e.payload : out.textContent + e.payload; });
-T.event.listen("skim:error", e => { out.className = "err"; out.textContent = e.payload; });
-$("adv").open = !mobile;
+// Summaries arrive as "TL;DR: …", "- bullet" lines and "Verdict: …"; show them as a small card, fall back to plain text.
+let raw = "";
+function render(t) {
+  const lines = t.split("\n").map(l => l.trim()).filter(Boolean);
+  const tl = lines.find(l => /^TL;DR:/i.test(l));
+  if (!tl) { out.className = "plain"; out.textContent = t; return; }
+  out.className = ""; out.replaceChildren();
+  const p = document.createElement("p"); p.className = "tldr"; p.textContent = tl.replace(/^TL;DR:\s*/i, ""); out.append(p);
+  const bullets = lines.filter(l => /^[-•]\s+/.test(l));
+  if (bullets.length) {
+    const ul = document.createElement("ul");
+    bullets.forEach(b => { const li = document.createElement("li"); li.textContent = b.replace(/^[-•]\s+/, ""); ul.append(li); });
+    out.append(ul);
+  }
+  const v = lines.find(l => /^Verdict:/i.test(l));
+  if (v) {
+    const body = v.replace(/^Verdict:\s*/i, ""), m = body.match(/^(Read it|Skim it|Skip it)\s*[-–—:]?\s*(.*)$/i);
+    const chip = document.createElement("span");
+    chip.className = "verdict " + (m ? m[1].toLowerCase().split(" ")[0] : "");
+    chip.textContent = m ? (m[2] ? m[1] + " · " + m[2] : m[1]) : body;
+    out.append(chip);
+  }
+}
+const busyOut = b => out.setAttribute("aria-busy", b ? "true" : "false");
+T.event.listen("skim:reset", () => { raw = ""; out.style.display = "block"; out.className = "pending"; out.textContent = "Summarizing…"; busyOut(true); $("settings").style.display = "none"; });
+T.event.listen("skim:chunk", e => { raw += e.payload; render(raw); });
+T.event.listen("skim:done", () => busyOut(false));
+T.event.listen("skim:error", e => { raw = ""; busyOut(false); out.className = "err"; out.textContent = e.payload; });
+if (!mobile) {
+  // desktop: keep the summary roomy; paste is one compact row under it, settings stay collapsed
+  $("paste").rows = 1; $("advsum").textContent = "Settings"; $("out").after($("pastewrap"));
+}
 $("gear").onclick = async () => {
   $("adv").open = true;
   const s = await T.core.invoke("get_settings");
@@ -121,7 +204,12 @@ $("save").onclick = async () => {
   try { await T.core.invoke("save_settings", { key: $("key").value, model: $("model").value }); $("key").value = ""; $("settings").style.display = "none"; }
   catch (e) { out.className = "err"; out.textContent = String(e); }
 };
-$("copy").onclick = () => navigator.clipboard.writeText(out.textContent);
+$("copy").onclick = async () => {
+  const b = $("copy");
+  try { await navigator.clipboard.writeText(raw || out.textContent); } catch { return; }
+  b.setAttribute("aria-label", "Copied"); b.classList.add("done");
+  setTimeout(() => { b.setAttribute("aria-label", "Copy summary"); b.classList.remove("done"); }, 1200);
+};
 $("paste").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); T.core.invoke("summarize_text", { text: e.target.value }); e.target.value = ""; } };
 // Android share target: Kotlin parks the shared item; pick it up on load and whenever the app returns to front.
 window.__skimCheck = () => {
@@ -164,16 +252,16 @@ function renderModels() {
   box.innerHTML = "";
   list.forEach(m => {
     const d = document.createElement("div");
-    d.style.cssText = "border:1px solid color-mix(in srgb, GrayText 35%, transparent);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:4px;" + (m.active ? "outline:2px solid CanvasText;" : "");
+    d.className = "model" + (m.active ? " active" : "");
     const dl = m.state.startsWith("downloading"), pct = dl ? +m.state.split(":")[1] : 0;
     d.innerHTML = `<b>${m.name}${m.active ? " · in use" : ""}</b><small>${m.desc} (${(m.mb / 1000).toFixed(1)} GB)</small>` +
       (dl ? `<progress max="100" value="${pct}"></progress><small>Downloading… ${pct}%</small>` : "") +
-      `<span style="display:flex;gap:8px"></span>`;
+      `<span class="row"></span>`;
     const row = d.lastChild;
-    const btn = (label, fn) => { const b = document.createElement("button"); b.className = "cta"; b.textContent = label; b.onclick = fn; row.appendChild(b); };
+    const btn = (label, fn, quiet) => { const b = document.createElement("button"); b.className = "cta" + (quiet ? " quiet" : ""); b.textContent = label; b.onclick = fn; row.appendChild(b); };
     if (m.state === "ready") {
       if (!m.active) btn("Use this model", () => { S.setModel(m.id); refreshSetup(); });
-      btn("Delete", () => { if (confirm("Delete " + m.name + "? You can download it again later.")) { S.deleteModel(m.id); refreshSetup(); } });
+      btn("Delete", () => { if (confirm("Delete " + m.name + "? You can download it again later.")) { S.deleteModel(m.id); refreshSetup(); } }, true);
     } else if (!dl) {
       btn("Download", () => { S.setModel(m.id); S.downloadModel(m.id); setTimeout(refreshSetup, 300); });
     }
@@ -191,22 +279,25 @@ const md = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`
 let cur = null, busy = false, ignoreDone = 0;
 function showTab(t) {
   document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === t));
-  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  document.querySelectorAll("#tabs button").forEach(b => { const on = b.dataset.t === t; b.classList.toggle("on", on); on ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"); });
   if (t === "chat") { C.askNotifications(); refreshChat(); }
   if (t === "notes") refreshNotes();
   if (t === "home") refreshSetup();
 }
 function addMsg(role, text) { const d = document.createElement("div"); d.className = "m " + role; d.innerHTML = md(text); $("msgs").appendChild(d); d.scrollIntoView({ block: "end" }); return d; }
-function setBusy(b) { busy = b; $("sendbtn").textContent = b ? "■" : "↑"; }
+function setBusy(b) {
+  busy = b; $("sendbtn").setAttribute("aria-label", b ? "Stop" : "Send");
+  $("sendbtn").innerHTML = `<svg class="ic"><use href="#i-${b ? "stop" : "up"}"/></svg>`;
+}
 function refreshChat() {
   const h = JSON.parse(C.history());
   $("msgs").innerHTML = ""; cur = null;
   h.forEach(m => addMsg(m.role === "user" ? "u" : "a", m.text));
   const pg = C.page();
-  if (pg) { const p = JSON.parse(pg); $("pagechip").style.display = "block"; $("pagechip").innerHTML = "📄 " + esc(p.label || "Page") + " · " + Math.max(1, Math.round(p.chars / 1000)) + "k chars  <b id='dp' style='cursor:pointer'>✕</b>"; $("dp").onclick = () => { C.detachPage(); refreshChat(); }; }
+  if (pg) { const p = JSON.parse(pg); $("pagechip").style.display = "flex"; $("pagechip").innerHTML = `<svg class="ic" style="width:16px;height:16px"><use href="#i-file"/></svg><span>${esc(p.label || "Page")} · ${Math.max(1, Math.round(p.chars / 1000))}k chars</span><button id="dp" class="x" aria-label="Remove page from chat"><svg class="ic" style="width:16px;height:16px"><use href="#i-x"/></svg></button>`; $("dp").onclick = () => { C.detachPage(); refreshChat(); }; }
   else $("pagechip").style.display = "none";
   const chips = pg ? ["What are the key points?", "Is this worth reading?", "Any dates or prices?"] : ["What can you do?", "Set a timer for 5 minutes", "Remind me in 1 hour to stretch", "Show my notes"];
-  $("chips").innerHTML = h.length ? "" : chips.map(c => `<span class="chip">${esc(c)}</span>`).join("");
+  $("chips").innerHTML = h.length ? "" : chips.map(c => `<button class="chip">${esc(c)}</button>`).join("");
   $("chips").querySelectorAll(".chip").forEach(el => el.onclick = () => { $("q").value = el.textContent; sendChat(); });
 }
 function sendChat() {
@@ -222,11 +313,11 @@ window.__skimChat = (type, text) => {
 };
 function refreshNotes() {
   const n = JSON.parse(C.notes());
-  $("notelist").innerHTML = n.length ? "" : "<small style='opacity:.6'>No notes yet.</small>";
-  n.forEach((t, i) => { const d = document.createElement("div"); d.className = "note"; d.innerHTML = `<span><b>${i + 1}</b>${esc(t)}</span><button>🗑</button>`; d.querySelector("button").onclick = () => { C.deleteNote(i + 1); refreshNotes(); }; $("notelist").appendChild(d); });
+  $("notelist").innerHTML = n.length ? "" : "<small>No notes yet.</small>";
+  n.forEach((t, i) => { const d = document.createElement("div"); d.className = "note"; d.innerHTML = `<span class="t"><b>${i + 1}</b>${esc(t)}</span><button class="icon-btn" aria-label="Delete note ${i + 1}"><svg class="ic"><use href="#i-trash"/></svg></button>`; d.querySelector("button").onclick = () => { C.deleteNote(i + 1); refreshNotes(); }; $("notelist").appendChild(d); });
   const r = JSON.parse(C.reminders());
-  $("remlist").innerHTML = r.length ? "" : "<small style='opacity:.6'>None. Try “remind me in 1 hour to …” in Chat.</small>";
-  r.forEach(x => { const d = document.createElement("div"); d.className = "note"; d.textContent = new Date(x.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", day: "numeric", month: "short" }) + " — " + x.text; $("remlist").appendChild(d); });
+  $("remlist").innerHTML = r.length ? "" : "<small>None. Try “remind me in 1 hour to …” in Chat.</small>";
+  r.forEach(x => { const d = document.createElement("div"); d.className = "note"; d.style.padding = "10px 12px"; d.textContent = new Date(x.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", day: "numeric", month: "short" }) + " — " + x.text; $("remlist").appendChild(d); });
 }
 if (C) {
   $("tabs").style.display = "flex";
