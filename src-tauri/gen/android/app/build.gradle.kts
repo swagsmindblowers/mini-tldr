@@ -25,13 +25,16 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
-    signingConfigs {
-        // One fixed key so every CI build installs over the previous one (and keeps the downloaded model).
-        getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+    // A fixed key lets every build install over the previous one (and keep the downloaded model).
+    // It comes from the environment (CI secrets); without it Gradle uses the machine's default debug key.
+    System.getenv("SKIM_KEYSTORE")?.let { ks ->
+        signingConfigs {
+            getByName("debug") {
+                storeFile = file(ks)
+                storePassword = System.getenv("SKIM_KEYSTORE_PASSWORD")
+                keyAlias = "skim"
+                keyPassword = System.getenv("SKIM_KEYSTORE_PASSWORD")
+            }
         }
     }
     buildTypes {

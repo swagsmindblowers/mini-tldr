@@ -203,8 +203,8 @@ class SkimAccessibilityService : AccessibilityService() {
       if (acted && newSig != sig) {
         sig = newSig; stalls = 0; screens++; moves++; if (swipeMode) swipeMoves++
         progress(screens)
-      } else if (!swipeMode && moves == 0) {
-        swipeMode = true // the scroll action did nothing: try real swipes instead
+      } else if (!swipeMode && moves == 0 && swipeTarget() != null) {
+        swipeMode = true // the scroll action did nothing: try real swipes, but only inside a scrollable area
       } else if (++stalls >= 2) break // reached the end
     }
     // put the user back where they were
@@ -244,11 +244,19 @@ class SkimAccessibilityService : AccessibilityService() {
     return best
   }
 
-  private fun swipe(forward: Boolean): Boolean {
+  /** Bounds of a big scrollable area, or null. Swipes stay inside it so they can't hit buttons or other apps' gestures. */
+  private fun swipeTarget(): Rect? {
+    val node = rootInActiveWindow?.let { findScroller(it) } ?: return null
+    val r = Rect(); node.getBoundsInScreen(r)
     val m = resources.displayMetrics
-    val x = m.widthPixels / 2f
-    val y1 = m.heightPixels * (if (forward) 0.60f else 0.25f)
-    val y2 = m.heightPixels * (if (forward) 0.25f else 0.60f)
+    return if (r.height() >= m.heightPixels * 0.25 && r.width() >= m.widthPixels * 0.5) r else null
+  }
+
+  private fun swipe(forward: Boolean): Boolean {
+    val b = swipeTarget() ?: return false
+    val x = b.exactCenterX()
+    val y1 = b.top + b.height() * (if (forward) 0.70f else 0.30f)
+    val y2 = b.top + b.height() * (if (forward) 0.30f else 0.70f)
     val path = Path().apply { moveTo(x, y1); lineTo(x, y2) }
     val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 500)).build()
     val latch = CountDownLatch(1); var ok = false

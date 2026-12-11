@@ -79,11 +79,13 @@ object Router {
     }
 
     // phone actions
-    Regex("^(?:navigate|directions|route|take me|drive|walk)(?: me)?(?: to| towards)?\\s+(.+)$").find(l)?.let { return Action.Navigate(original(t, it.groupValues[1])) }
+    // "walk the dog" / "drive me crazy" must stay chat, so the movement verbs need an explicit "to"
+    Regex("^(?:navigate|directions|route)(?: me)?(?: to| towards)?\\s+(.+)$").find(l)?.let { return Action.Navigate(original(t, it.groupValues[1])) }
+    Regex("^(?:take me|drive|walk)(?: me)?\\s+(?:to|towards)\\s+(.+)$").find(l)?.let { return Action.Navigate(original(t, it.groupValues[1])) }
     Regex("^how do i get to\\s+(.+)$").find(l)?.let { return Action.Navigate(original(t, it.groupValues[1])) }
     Regex("^(?:search(?: the web| online| google)?(?: for)?|google|look up|web search)\\s+(.+)$").find(l)?.let { return Action.Search(original(t, it.groupValues[1])) }
-    Regex("^(?:call|dial|phone|ring)\\s+(.+)$").find(l)?.let { return Action.Call(original(t, it.groupValues[1])) }
-    Regex("^(?:open|launch|start|go to)\\s+(.+)$").find(l)?.let { return Action.OpenApp(original(t, it.groupValues[1])) }
+    Regex("^(?:call|dial|phone|ring)\\s+(?!(?:me|it|this|that|them|him|her|us|you|my|a|an|the)\\b)(.+)$").find(l)?.let { return Action.Call(original(t, it.groupValues[1])) }
+    Regex("^(?:open|launch)\\s+(?!(?:it|this|that|them|up|my|a|an)\\b)(.+)$").find(l)?.let { return Action.OpenApp(original(t, it.groupValues[1])) }
     return null
   }
 

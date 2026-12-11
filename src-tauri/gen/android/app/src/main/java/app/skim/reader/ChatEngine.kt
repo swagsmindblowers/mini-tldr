@@ -17,7 +17,8 @@ object ChatEngine {
     history.add(ChatPrompt.Msg("user", text))
     stopped = false
 
-    val action = Router.parse(text)
+    // "open the door" is chat, not a launcher command: only act when the app really exists
+    val action = Router.parse(text)?.takeIf { it !is Action.OpenApp || ActionRunner.findApp(c, it.name) != null }
     if (action != null) {
       val reply = try { ActionRunner.run(c, action) } catch (e: Exception) { "That didn't work: ${e.message}" }
       history.add(ChatPrompt.Msg("assistant", reply)); ChatStore.save(c, history)

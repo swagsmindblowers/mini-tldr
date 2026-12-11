@@ -63,14 +63,14 @@ object ActionRunner {
 
   private fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
 
-  private fun openApp(c: Context, name: String): String {
+  /** The installed launcher app best matching [name], or null. */
+  fun findApp(c: Context, name: String): android.content.pm.ResolveInfo? {
     val pm = c.packageManager
     val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-    val apps = pm.queryIntentActivities(main, 0)
     val want = norm(name.removePrefix("the ").removeSuffix(" app"))
-    if (want.isEmpty()) return "Which app should I open?"
+    if (want.isEmpty()) return null
     var best: Pair<Int, android.content.pm.ResolveInfo>? = null
-    for (r in apps) {
+    for (r in pm.queryIntentActivities(main, 0)) {
       val label = norm(r.loadLabel(pm).toString())
       val score = when {
         label == want -> 3
@@ -80,7 +80,12 @@ object ActionRunner {
       }
       if (score > 0 && (best == null || score > best.first)) best = score to r
     }
-    val r = best?.second ?: return "I couldn't find an app called “$name”."
+    return best?.second
+  }
+
+  private fun openApp(c: Context, name: String): String {
+    val pm = c.packageManager
+    val r = findApp(c, name) ?: return "I couldn't find an app called “$name”."
     val i = pm.getLaunchIntentForPackage(r.activityInfo.packageName) ?: return "I couldn't open “$name”."
     return if (go(c, i)) "Opening ${r.loadLabel(pm)}." else "I couldn't open “$name”."
   }

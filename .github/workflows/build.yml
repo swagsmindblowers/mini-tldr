@@ -26,7 +26,12 @@ jobs:
       - run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
       - run: npm install
       - name: Build (OpenSSL needs triple-prefixed ranlib/ar)
+        env:
+          KEYSTORE_B64: ${{ secrets.SKIM_KEYSTORE_B64 }}
+          SKIM_KEYSTORE_PASSWORD: ${{ secrets.SKIM_KEYSTORE_PASSWORD }}
         run: |
+          # fixed signing key from secrets so builds update in place; falls back to a throwaway debug key if unset
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/skim.keystore"; export SKIM_KEYSTORE="$RUNNER_TEMP/skim.keystore"; fi
           export NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973
           NB=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
           mkdir -p $HOME/ndkbin
