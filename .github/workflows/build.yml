@@ -51,9 +51,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
-      - name: Publish release
+      - name: Publish release (stable file names so README links never change)
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "$GITHUB_REF_NAME" $(find dist -type f) --repo "$GITHUB_REPOSITORY" --title "Skim $GITHUB_REF_NAME" --generate-notes
+        run: |
+          mkdir out
+          cp "$(find dist -name '*.dmg' | head -1)" out/Skim-macos-apple-silicon.dmg
+          cp "$(find dist -name '*-setup.exe' | head -1)" out/Skim-windows-setup.exe
+          cp "$(find dist -name '*.msi' | head -1)" out/Skim-windows.msi
+          cp "$(find dist -name '*.apk' | head -1)" out/Skim-android.apk
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "Skim $GITHUB_REF_NAME" --generate-notes \
+            --notes-file <(printf '## Install\n- **Mac** (Apple silicon): open the .dmg, drag Skim to Applications, right-click > Open the first time. Allow Accessibility when asked.\n- **Windows**: run Skim-windows-setup.exe (SmartScreen: More info > Run anyway).\n- **Android**: open Skim-android.apk, allow installs from this source, then turn on Skim in Accessibility settings.\n\nBuilds are unsigned test builds.\n')
   ios:
     # Needs signing for devices; this builds for the simulator only. Unverified: no Xcode on the dev machine.
     runs-on: macos-latest
