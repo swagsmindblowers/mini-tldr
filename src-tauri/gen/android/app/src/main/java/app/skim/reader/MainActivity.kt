@@ -41,8 +41,46 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  // Chat + assistant, shared with the web UI.
+  inner class Chat {
+    private fun js(type: String, text: String) {
+      web?.post { web?.evaluateJavascript("window.__skimChat&&window.__skimChat(${JSONObject.quote(type)},${JSONObject.quote(text)})", null) }
+    }
+    @JavascriptInterface fun send(text: String) {
+      if (text.isBlank()) return
+      Thread { try { ChatEngine.send(this@MainActivity, text.trim()) { t, m -> js(t, m) } } catch (e: Throwable) { js("reply", "Something went wrong: ${e.message}") } }.start()
+    }
+    @JavascriptInterface fun stop() = ChatEngine.stop()
+    @JavascriptInterface fun history(): String {
+      val a = org.json.JSONArray()
+      ChatStore.load(this@MainActivity).forEach { a.put(JSONObject().put("role", it.role).put("text", it.text)) }
+      return a.toString()
+    }
+    @JavascriptInterface fun newChat() { ChatStore.clear(this@MainActivity) }
+    @JavascriptInterface fun page(): String =
+      if (PageStore.text.isBlank()) "" else JSONObject().put("label", PageStore.label).put("chars", PageStore.text.length).toString()
+    @JavascriptInterface fun detachPage() = PageStore.clear()
+    @JavascriptInterface fun takeOpen(): Boolean { val o = PageStore.openChat; PageStore.openChat = false; return o }
+    @JavascriptInterface fun notes(): String {
+      val a = org.json.JSONArray(); NoteStore.all(this@MainActivity).forEach { a.put(it) }; return a.toString()
+    }
+    @JavascriptInterface fun deleteNote(i: Int) { NoteStore.delete(this@MainActivity, i) }
+    @JavascriptInterface fun addNote(t: String) { if (t.isNotBlank()) NoteStore.add(this@MainActivity, t.trim()) }
+    @JavascriptInterface fun reminders(): String {
+      val a = org.json.JSONArray()
+      ReminderStore.upcoming(this@MainActivity).forEach { a.put(JSONObject().put("at", it.at).put("text", it.text)) }
+      return a.toString()
+    }
+    @JavascriptInterface fun askNotifications() {
+      if (android.os.Build.VERSION.SDK_INT >= 33 &&
+          checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+        runOnUiThread { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7) }
+    }
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     web = webView
+    webView.addJavascriptInterface(Chat(), "SkimChat")
     webView.addJavascriptInterface(Bridge(), "SkimShare")
     webView.addJavascriptInterface(Setup(), "SkimSetup")
   }
@@ -50,6 +88,7 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     SkimAccessibilityService.instance?.showBubble()
+    if (PageStore.openChat) web?.post { web?.evaluateJavascript("window.__skimOpenChat&&window.__skimOpenChat()", null) }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {

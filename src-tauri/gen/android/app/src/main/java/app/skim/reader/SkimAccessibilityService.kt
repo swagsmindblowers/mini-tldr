@@ -53,6 +53,7 @@ class SkimAccessibilityService : AccessibilityService() {
   @Volatile private var busy = false
   @Volatile private var cancelled = false
   @Volatile private var reading = false
+  @Volatile private var stopReading = false
   private var lastPage = ""
   private var lastApp = ""
   private var lastText = ""
@@ -137,7 +138,7 @@ class SkimAccessibilityService : AccessibilityService() {
   // ---- flow ----------------------------------------------------------------------------------
 
   private fun onBubbleTap() {
-    if (busy) return
+    if (busy) { if (reading) { stopReading = true; card?.status("Wrapping up…", true) }; return }
     startRun(detailed = false, reuse = false)
   }
 
@@ -148,17 +149,18 @@ class SkimAccessibilityService : AccessibilityService() {
     if (!LocalSummarizer.ready(this)) {
       cd.status("The on-device model isn't downloaded yet. Open Skim and tap “Download model”.", false); return
     }
-    busy = true; cancelled = false
+    busy = true; cancelled = false; stopReading = false
     Thread {
       try {
         val page = if (reuse && lastPage.isNotEmpty()) lastPage else {
           reading = true
-          ui.post { card?.status("Reading page…", true) }
-          readFullPage { n -> ui.post { card?.status("Reading page… $n screens", true) } }.also { reading = false }
+          ui.post { card?.status("Reading page…", true, true) }
+          readFullPage { n -> ui.post { if (stopReading) card?.status("Wrapping up…", true) else card?.status("Reading page… $n screens", true, true) } }.also { reading = false }
         }
         if (cancelled) return@Thread
         if (page.length < 80) { ui.post { card?.status("Couldn't find readable text on this screen.", false) }; return@Thread }
         lastPage = page
+        PageStore.set(lastApp, page)
         ui.post { card?.subtitle("$lastApp · $readNote · ${page.length / 1000 + 1}k characters") }
         LocalSummarizer.summarize(this, page, detailed, { cancelled },
           { stage -> ui.post { if (card?.hasText == false) card?.status(stage, true) } },
@@ -187,7 +189,7 @@ class SkimAccessibilityService : AccessibilityService() {
     val treeChars = acc.chars
     var screens = 1; var stalls = 0; var swipeMode = false; var moves = 0; var swipeMoves = 0
     var sig = signature()
-    while (!cancelled && screens < MAX_PASSES && acc.chars < MAX_CHARS && SystemClock.uptimeMillis() - start < MAX_READ_MS) {
+    while (!cancelled && !stopReading && screens < MAX_PASSES && acc.chars < MAX_CHARS && SystemClock.uptimeMillis() - start < MAX_READ_MS) {
       val acted = if (swipeMode) swipe(true) else scrollOnce(true)
       // wait for the page to settle after the scroll (smooth scrolling + lazy loading)
       var newSig = sig; var waited = 0
@@ -211,7 +213,7 @@ class SkimAccessibilityService : AccessibilityService() {
       if (!ok) break
       Thread.sleep(120)
     }
-    readNote = "$screens screens" + (if (treeChars > 0 && moves == 0) " · couldn't scroll this page" else "")
+    readNote = "$screens screens" + (if (stopReading) " · stopped early" else "") + (if (treeChars > 0 && moves == 0) " · couldn't scroll this page" else "")
     return acc.text()
   }
 
@@ -299,6 +301,12 @@ class SkimAccessibilityService : AccessibilityService() {
     return c
   }
 
+  private fun openChat() {
+    PageStore.openChat = true
+    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    dismissCard()
+  }
+
   private fun dismissCard() {
     cancelled = true
     val c = card ?: return
@@ -326,6 +334,7 @@ class SkimAccessibilityService : AccessibilityService() {
     private val actions = LinearLayout(c)
     val lp: WindowManager.LayoutParams
     var hasText = false
+    private var onSkip: () -> Unit = { dismissCard() }
 
     init {
       val r = dp(20).toFloat()
@@ -362,7 +371,7 @@ class SkimAccessibilityService : AccessibilityService() {
       statusRow.addView(ProgressBar(c, null, android.R.attr.progressBarStyleSmall), LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(10) })
       statusText.setTextColor(p.text); statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       statusRow.addView(statusText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-      statusRow.addView(textBtn("Stop", p.sub) { dismissCard() })
+      statusRow.addView(textBtn("Stop", p.sub) { onSkip() })
       root.addView(statusRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
 
       // result content
@@ -381,6 +390,7 @@ class SkimAccessibilityService : AccessibilityService() {
 
       // actions
       actions.orientation = LinearLayout.HORIZONTAL
+      actions.addView(textBtn("Ask", p.text, 1f) { openChat() })
       actions.addView(textBtn("Copy", p.text, 1f) {
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Skim", lastText))
         Toast.makeText(c, "Copied", Toast.LENGTH_SHORT).show()
@@ -416,10 +426,13 @@ class SkimAccessibilityService : AccessibilityService() {
 
     fun subtitle(s: String) { sub.text = s }
 
-    fun status(msg: String, spinning: Boolean) {
+    fun status(msg: String, spinning: Boolean, readingPage: Boolean = false) {
       statusRow.visibility = View.VISIBLE
       statusRow.getChildAt(0).visibility = if (spinning) View.VISIBLE else View.GONE
-      statusRow.getChildAt(2).visibility = if (spinning) View.VISIBLE else View.GONE
+      val btn = statusRow.getChildAt(2) as TextView
+      btn.visibility = if (spinning) View.VISIBLE else View.GONE
+      if (readingPage) { btn.text = "Summarize now"; onSkip = { stopReading = true; status("Wrapping up…", true) } }
+      else { btn.text = "Stop"; onSkip = { dismissCard() } }
       statusText.text = msg
     }
 

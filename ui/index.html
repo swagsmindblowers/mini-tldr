@@ -23,7 +23,31 @@
   .cta { background: CanvasText; color: Canvas; padding: 8px 12px; border-radius: 8px; text-align: center; margin-top: 4px; }
   progress { width: 100%; height: 6px; }
   details { margin-top: 8px; } summary { opacity: .6; font-size: 12px; cursor: pointer; }
+  /* tabs + chat + notes (Android) */
+  #tabs { display: none; gap: 4px; margin: 0 -16px -14px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid color-mix(in srgb, GrayText 30%, transparent); }
+  #tabs button { flex: 1; text-align: center; padding: 8px 0; border-radius: 10px; opacity: .6; font-weight: 600; }
+  #tabs button.on { opacity: 1; background: color-mix(in srgb, CanvasText 10%, transparent); }
+  .pane { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .pane.on { display: flex; }
+  #msgs { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 8px 0; }
+  .m { max-width: 88%; padding: 9px 12px; border-radius: 16px; word-wrap: break-word; }
+  .m.u { align-self: flex-end; background: CanvasText; color: Canvas; border-bottom-right-radius: 4px; }
+  .m.a { align-self: flex-start; background: color-mix(in srgb, CanvasText 8%, transparent); border-bottom-left-radius: 4px; }
+  .m code { font-family: ui-monospace, monospace; background: color-mix(in srgb, CanvasText 12%, transparent); padding: 0 4px; border-radius: 4px; }
+  .cur { display: inline-block; width: 7px; height: 14px; margin-left: 2px; background: currentColor; vertical-align: -2px; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { to { opacity: 0; } }
+  #chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
+  .chip { padding: 6px 12px; border: 1px solid color-mix(in srgb, GrayText 40%, transparent); border-radius: 16px; font-size: 13px; }
+  #pagechip { display: none; align-self: flex-start; font-size: 12px; padding: 4px 10px; border-radius: 12px; background: color-mix(in srgb, CanvasText 8%, transparent); margin-bottom: 6px; }
+  #composer { display: flex; gap: 8px; align-items: flex-end; padding-top: 6px; }
+  #q { flex: 1; resize: none; max-height: 110px; border-radius: 18px; padding: 9px 14px; }
+  #sendbtn { flex: none; width: 40px; height: 40px; border-radius: 50%; background: CanvasText; color: Canvas; display: grid; place-items: center; padding: 0; font-size: 18px; }
+  #chathead { display: flex; justify-content: space-between; align-items: center; }
+  .note { display: flex; justify-content: space-between; gap: 8px; padding: 10px; border: 1px solid color-mix(in srgb, GrayText 30%, transparent); border-radius: 12px; margin-bottom: 8px; }
+  .note b { opacity: .5; margin-right: 6px; }
+  #notelist, #remlist { overflow-y: auto; }
 </style>
+<div id="home" class="pane on" style="overflow:auto">
 <div id="bar"><span>Skim</span><span><button id="copy">copy</button><button id="gear">⚙</button></span></div>
 <div id="out">Select text anywhere and press <b id="hk"></b>.<br>Or drop a file, or paste text/URL below.</div>
 <div id="setup">
@@ -62,6 +86,22 @@
   <button id="save">Save</button>
 </div>
 </details>
+</div>
+<div id="chat" class="pane">
+  <div id="chathead"><b>Skim assistant</b><button id="newchat" style="opacity:.6">New chat</button></div>
+  <div id="msgs"></div>
+  <div id="chips"></div>
+  <div id="pagechip"></div>
+  <div id="composer"><textarea id="q" rows="1" placeholder="Ask anything, or say “set a timer for 10 minutes”"></textarea><button id="sendbtn">↑</button></div>
+</div>
+<div id="notes" class="pane">
+  <b>Notes</b>
+  <div style="display:flex;gap:8px;margin:8px 0"><input id="newnote" style="flex:1" placeholder="Add a note"><button id="addnote" class="cta" style="margin:0">Add</button></div>
+  <div id="notelist"></div>
+  <b style="margin-top:12px">Upcoming reminders</b>
+  <div id="remlist"></div>
+</div>
+<nav id="tabs"><button data-t="home" class="on">Home</button><button data-t="chat">Chat</button><button data-t="notes">Notes</button></nav>
 <script>
 const T = window.__TAURI__, $ = id => document.getElementById(id);
 const out = $("out");
@@ -123,6 +163,62 @@ $("b-mdl").onclick = () => { window.SkimSetup.downloadModel(); setTimeout(refres
 window.__skimSetup = err => { if (err) { out.className = "err"; out.textContent = "Model download failed: " + err; } refreshSetup(); };
 refreshSetup();
 window.__skimCheck();
+
+// ---- Chat + assistant (Android) ----
+const C = window.SkimChat;
+const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const md = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\n/g, "<br>");
+let cur = null, busy = false, ignoreDone = 0;
+function showTab(t) {
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("on", p.id === t));
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  if (t === "chat") { C.askNotifications(); refreshChat(); }
+  if (t === "notes") refreshNotes();
+  if (t === "home") refreshSetup();
+}
+function addMsg(role, text) { const d = document.createElement("div"); d.className = "m " + role; d.innerHTML = md(text); $("msgs").appendChild(d); d.scrollIntoView({ block: "end" }); return d; }
+function setBusy(b) { busy = b; $("sendbtn").textContent = b ? "■" : "↑"; }
+function refreshChat() {
+  const h = JSON.parse(C.history());
+  $("msgs").innerHTML = ""; cur = null;
+  h.forEach(m => addMsg(m.role === "user" ? "u" : "a", m.text));
+  const pg = C.page();
+  if (pg) { const p = JSON.parse(pg); $("pagechip").style.display = "block"; $("pagechip").innerHTML = "📄 " + esc(p.label || "Page") + " · " + Math.max(1, Math.round(p.chars / 1000)) + "k chars  <b id='dp' style='cursor:pointer'>✕</b>"; $("dp").onclick = () => { C.detachPage(); refreshChat(); }; }
+  else $("pagechip").style.display = "none";
+  const chips = pg ? ["What are the key points?", "Is this worth reading?", "Any dates or prices?"] : ["What can you do?", "Set a timer for 5 minutes", "Remind me in 1 hour to stretch", "Show my notes"];
+  $("chips").innerHTML = h.length ? "" : chips.map(c => `<span class="chip">${esc(c)}</span>`).join("");
+  $("chips").querySelectorAll(".chip").forEach(el => el.onclick = () => { $("q").value = el.textContent; sendChat(); });
+}
+function sendChat() {
+  if (busy) { ignoreDone++; C.stop(); if (cur) { cur.innerHTML = cur.innerHTML.replace(/<span class="cur"><\/span>/, ""); cur = null; } setBusy(false); return; }
+  const t = $("q").value.trim(); if (!t) return;
+  $("q").value = ""; $("q").style.height = "auto"; $("chips").innerHTML = "";
+  addMsg("u", t); setBusy(true); C.send(t);
+}
+window.__skimChat = (type, text) => {
+  if (type === "reply") { addMsg("a", text); setBusy(false); return; }
+  if (type === "delta") { if (ignoreDone) return; if (!cur) cur = addMsg("a", ""); cur.innerHTML = md(text) + '<span class="cur"></span>'; cur.scrollIntoView({ block: "end" }); return; }
+  if (type === "done") { if (ignoreDone) { ignoreDone--; return; } if (cur) { cur.innerHTML = md(text); cur = null; } setBusy(false); }
+};
+function refreshNotes() {
+  const n = JSON.parse(C.notes());
+  $("notelist").innerHTML = n.length ? "" : "<small style='opacity:.6'>No notes yet.</small>";
+  n.forEach((t, i) => { const d = document.createElement("div"); d.className = "note"; d.innerHTML = `<span><b>${i + 1}</b>${esc(t)}</span><button>🗑</button>`; d.querySelector("button").onclick = () => { C.deleteNote(i + 1); refreshNotes(); }; $("notelist").appendChild(d); });
+  const r = JSON.parse(C.reminders());
+  $("remlist").innerHTML = r.length ? "" : "<small style='opacity:.6'>None. Try “remind me in 1 hour to …” in Chat.</small>";
+  r.forEach(x => { const d = document.createElement("div"); d.className = "note"; d.textContent = new Date(x.at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", day: "numeric", month: "short" }) + " — " + x.text; $("remlist").appendChild(d); });
+}
+if (C) {
+  $("tabs").style.display = "flex";
+  document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.t));
+  $("sendbtn").onclick = sendChat;
+  $("q").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); } };
+  $("q").oninput = e => { e.target.style.height = "auto"; e.target.style.height = Math.min(110, e.target.scrollHeight) + "px"; };
+  $("newchat").onclick = () => { C.newChat(); refreshChat(); };
+  $("addnote").onclick = () => { C.addNote($("newnote").value); $("newnote").value = ""; refreshNotes(); };
+  window.__skimOpenChat = () => { C.takeOpen(); showTab("chat"); };
+  if (C.takeOpen()) showTab("chat");
+}
 // iOS share extension hands text/links over as skim://share?text=...
 const onUrl = urls => (urls || []).forEach(u => {
   try { const x = new URL(u); if (x.host === "share" && x.searchParams.get("text")) T.core.invoke("summarize_text", { text: x.searchParams.get("text") }); } catch {}

@@ -56,8 +56,11 @@ object LocalSummarizer {
     }.start()
   }
 
+  /** One generation at a time: summaries and chat share the single on-device model. */
+  val inferLock = java.util.concurrent.locks.ReentrantLock()
+
   @Synchronized
-  private fun engine(c: Context): LlmInference {
+  fun engine(c: Context): LlmInference {
     llm?.let { return it }
     val opts = LlmInference.LlmInferenceOptions.builder()
       .setModelPath(modelFile(c).absolutePath)
@@ -66,7 +69,7 @@ object LocalSummarizer {
     return LlmInference.createFromOptions(c.applicationContext, opts).also { llm = it }
   }
 
-  private fun chat(system: String, user: String) =
+  fun chat(system: String, user: String) =
     "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
 
   // ---- user-configurable style ---------------------------------------------------------------
@@ -98,6 +101,15 @@ object LocalSummarizer {
    * Long pages are sampled evenly (head, middle, tail), each sample is condensed, then merged.
    */
   fun summarize(
+    c: Context, page: String, detailed: Boolean,
+    isCancelled: () -> Boolean, onStage: (String) -> Unit, onText: (String) -> Unit
+  ) {
+    onStage("Waiting for the model…")
+    inferLock.lock()
+    try { summarizeLocked(c, page, detailed, isCancelled, onStage, onText) } finally { inferLock.unlock() }
+  }
+
+  private fun summarizeLocked(
     c: Context, page: String, detailed: Boolean,
     isCancelled: () -> Boolean, onStage: (String) -> Unit, onText: (String) -> Unit
   ) {
