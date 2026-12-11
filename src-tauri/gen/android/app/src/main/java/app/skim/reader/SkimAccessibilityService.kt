@@ -41,9 +41,9 @@ import java.util.concurrent.TimeUnit
 class SkimAccessibilityService : AccessibilityService() {
   companion object {
     @Volatile var instance: SkimAccessibilityService? = null
-    private const val MAX_PASSES = 60
+    private const val MAX_PASSES = 80
     private const val MAX_CHARS = 40_000
-    private const val MAX_READ_MS = 25_000L
+    private const val MAX_READ_MS = 60_000L
   }
 
   private val ui = Handler(Looper.getMainLooper())
@@ -159,7 +159,7 @@ class SkimAccessibilityService : AccessibilityService() {
         if (cancelled) return@Thread
         if (page.length < 80) { ui.post { card?.status("Couldn't find readable text on this screen.", false) }; return@Thread }
         lastPage = page
-        ui.post { card?.subtitle("$lastApp · ${page.length / 1000 + 1}k characters read") }
+        ui.post { card?.subtitle("$lastApp · $readNote · ${page.length / 1000 + 1}k characters") }
         LocalSummarizer.summarize(this, page, detailed, { cancelled },
           { stage -> ui.post { if (card?.hasText == false) card?.status(stage, true) } },
           { text -> ui.post { lastText = text.trim(); card?.render(SummaryFormatter.parse(lastText), text) } })
@@ -172,27 +172,46 @@ class SkimAccessibilityService : AccessibilityService() {
 
   // ---- reading the whole page ----------------------------------------------------------------
 
+  @Volatile private var readNote = ""
+
+  /** A fingerprint of what is on screen, used to tell whether a scroll actually moved the page. */
+  private fun signature(): Int = visibleLines(false).hashCode()
+
+  /** Scrolls until the page stops moving, collecting text from every screen. */
   private fun readFullPage(progress: (Int) -> Unit): String {
     val acc = PageAccumulator()
     val start = SystemClock.uptimeMillis()
     lastApp = appLabel(rootInActiveWindow?.packageName?.toString())
-    acc.add(visibleLines())
-    var passes = 0; var noGain = 0; var usedSwipe = false
-    while (!cancelled && passes < MAX_PASSES && acc.chars < MAX_CHARS && SystemClock.uptimeMillis() - start < MAX_READ_MS) {
-      var ok = scrollOnce(true)
-      if (!ok && passes == 0) { ok = swipe(true); usedSwipe = ok }
-      if (!ok) break
-      passes++; progress(passes + 1)
-      Thread.sleep(300)
-      val added = acc.add(visibleLines())
-      if (added == 0) { if (++noGain >= 2) break } else noGain = 0
+    // Many browsers expose the whole document in the accessibility tree, even the parts off screen.
+    acc.add(visibleLines(true))
+    val treeChars = acc.chars
+    var screens = 1; var stalls = 0; var swipeMode = false; var moves = 0; var swipeMoves = 0
+    var sig = signature()
+    while (!cancelled && screens < MAX_PASSES && acc.chars < MAX_CHARS && SystemClock.uptimeMillis() - start < MAX_READ_MS) {
+      val acted = if (swipeMode) swipe(true) else scrollOnce(true)
+      // wait for the page to settle after the scroll (smooth scrolling + lazy loading)
+      var newSig = sig; var waited = 0
+      while (waited < 1200) {
+        Thread.sleep(250); waited += 250
+        val cur = signature()
+        if (cur != sig && cur == newSig) break // changed and stable
+        newSig = cur
+      }
+      acc.add(visibleLines(true))
+      if (acted && newSig != sig) {
+        sig = newSig; stalls = 0; screens++; moves++; if (swipeMode) swipeMoves++
+        progress(screens)
+      } else if (!swipeMode && moves == 0) {
+        swipeMode = true // the scroll action did nothing: try real swipes instead
+      } else if (++stalls >= 2) break // reached the end
     }
     // put the user back where they were
-    for (i in 0 until passes) {
-      val ok = if (usedSwipe) swipe(false) else scrollOnce(false)
+    for (i in 0 until moves) {
+      val ok = if (i < swipeMoves) swipe(false) else scrollOnce(false)
       if (!ok) break
-      Thread.sleep(40)
+      Thread.sleep(120)
     }
+    readNote = "$screens screens" + (if (treeChars > 0 && moves == 0) " · couldn't scroll this page" else "")
     return acc.text()
   }
 
@@ -226,10 +245,10 @@ class SkimAccessibilityService : AccessibilityService() {
   private fun swipe(forward: Boolean): Boolean {
     val m = resources.displayMetrics
     val x = m.widthPixels / 2f
-    val y1 = m.heightPixels * (if (forward) 0.62f else 0.25f)
-    val y2 = m.heightPixels * (if (forward) 0.25f else 0.62f)
+    val y1 = m.heightPixels * (if (forward) 0.60f else 0.25f)
+    val y2 = m.heightPixels * (if (forward) 0.25f else 0.60f)
     val path = Path().apply { moveTo(x, y1); lineTo(x, y2) }
-    val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
+    val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 500)).build()
     val latch = CountDownLatch(1); var ok = false
     val cb = object : GestureResultCallback() {
       override fun onCompleted(d: GestureDescription?) { ok = true; latch.countDown() }
@@ -240,17 +259,21 @@ class SkimAccessibilityService : AccessibilityService() {
     return ok
   }
 
-  private fun visibleLines(): List<String> {
+  private fun visibleLines(includeOffscreen: Boolean): List<String> {
     val root = rootInActiveWindow ?: return emptyList()
     val out = ArrayList<String>()
     fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-      if (n == null || depth > 60 || !n.isVisibleToUser) return
+      if (n == null || depth > 80) return
       if (n.packageName?.toString() == packageName) return
-      val id = n.viewIdResourceName ?: ""
-      val skip = n.isEditable || id.contains("url_bar") || id.contains("toolbar") || id.contains("omnibox")
-      if (!skip) {
-        val t = (n.text ?: "").toString().trim()
-        if (t.length >= 2) out.add(t)
+      val shown = n.isVisibleToUser
+      if (shown || includeOffscreen) {
+        val id = n.viewIdResourceName ?: ""
+        val skip = n.isEditable || id.contains("url_bar") || id.contains("toolbar") || id.contains("omnibox")
+        if (!skip) {
+          var t = (n.text ?: "").toString().trim()
+          if (t.isEmpty() && n.childCount == 0) t = (n.contentDescription ?: "").toString().trim()
+          if (t.length >= 2) out.add(t)
+        }
       }
       for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
     }
