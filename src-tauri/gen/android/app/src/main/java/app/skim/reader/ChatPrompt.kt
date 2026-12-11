@@ -11,15 +11,18 @@ object ChatPrompt {
   const val PAGE_CHARS = 900
   const val HISTORY_CHARS = 1500
 
+  /** Character budgets for a model with [ctx] tokens of context; the defaults above are for 1280. */
+  private fun scale(ctx: Int) = ctx / 1280.0
+
   /** The 1-2 pieces of the page that share the most words with the question. */
-  fun relevantExcerpt(page: String, question: String, max: Int = PAGE_CHARS): String {
+  fun relevantExcerpt(page: String, question: String, max: Int = PAGE_CHARS, pieces: Int = 2): String {
     if (page.isBlank()) return ""
     val words = question.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 3 }.toSet()
     val chunks = page.chunked(450)
     val scored = chunks.mapIndexed { i, c ->
       val l = c.lowercase(); i to words.count { l.contains(it) }
     }
-    val best = scored.filter { it.second > 0 }.sortedByDescending { it.second }.take(2).map { it.first }.sorted()
+    val best = scored.filter { it.second > 0 }.sortedByDescending { it.second }.take(pieces).map { it.first }.sorted()
     val picked = if (best.isEmpty()) listOf(0) else best
     return picked.joinToString(" … ") { chunks[it] }.take(max)
   }
@@ -27,17 +30,19 @@ object ChatPrompt {
   private fun turn(role: String, text: String) = "<|im_start|>$role\n$text<|im_end|>\n"
 
   /** [history] ends with the newest user message. Oldest turns are dropped first to fit the budget. */
-  fun build(history: List<Msg>, page: String?): String {
+  fun build(history: List<Msg>, page: String?, ctx: Int = 1280): String {
+    val k = scale(ctx)
+    val historyChars = (HISTORY_CHARS * k).toInt()
     val question = history.lastOrNull { it.role == "user" }?.text ?: ""
-    val excerpt = if (page.isNullOrBlank()) "" else relevantExcerpt(page, question)
+    val excerpt = if (page.isNullOrBlank()) "" else relevantExcerpt(page, question, (PAGE_CHARS * k).toInt(), if (k >= 2) 4 else 2)
     val system = if (excerpt.isEmpty()) PERSONA
       else PERSONA + "\nThe user is asking about a web page they just read. Relevant part of the page:\n\"\"\"\n$excerpt\n\"\"\"\nUse it to answer; if the answer is not there, say so."
     val kept = ArrayList<Msg>()
     var used = 0
     for (m in history.asReversed()) {
       val cost = m.text.length + 20
-      if (kept.isNotEmpty() && used + cost > HISTORY_CHARS) break
-      kept.add(0, Msg(m.role, if (m.text.length > HISTORY_CHARS) m.text.take(HISTORY_CHARS) else m.text)); used += cost
+      if (kept.isNotEmpty() && used + cost > historyChars) break
+      kept.add(0, Msg(m.role, if (m.text.length > historyChars) m.text.take(historyChars) else m.text)); used += cost
     }
     val sb = StringBuilder(turn("system", system))
     for (m in kept) sb.append(turn(m.role, m.text))

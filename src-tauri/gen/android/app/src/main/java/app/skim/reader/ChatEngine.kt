@@ -25,12 +25,12 @@ object ChatEngine {
     }
 
     if (!LocalSummarizer.ready(c)) {
-      val m = "I need the on-device model first. Go to Home and tap “Download model”. Commands like timers, notes and reminders work without it."
+      val m = "I need the on-device model first. Go to Home and download a model. Commands like timers, notes and reminders work without it."
       history.add(ChatPrompt.Msg("assistant", m)); ChatStore.save(c, history)
       emit("reply", m); return
     }
 
-    val prompt = ChatPrompt.build(history, PageStore.text.ifBlank { null })
+    val prompt = ChatPrompt.build(history, PageStore.text.ifBlank { null }, LocalSummarizer.ctx(c))
     val acc = StringBuilder()
     emit("delta", "")
     try {

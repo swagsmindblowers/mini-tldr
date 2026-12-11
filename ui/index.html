@@ -58,10 +58,9 @@
     <small>Turn on “Skim” in Accessibility. If the switch is greyed out: Settings → Apps → Skim → ⋮ → Allow restricted settings.</small>
     <button class="cta" id="b-svc">Open Accessibility settings</button></div></div>
   <div class="step" id="st2"><span class="n">2</span><div class="b">
-    <b id="s-mdl">Download the on-device model</b>
-    <small>One time, about 0.6 GB. Use Wi-Fi.</small>
-    <progress id="p-mdl" max="100" value="0" style="display:none"></progress>
-    <button class="cta" id="b-mdl">Download model</button></div></div>
+    <b id="s-mdl">Choose and download a model</b>
+    <small>Runs entirely on your phone. Download once, over Wi-Fi.</small>
+    <div id="models" style="display:flex;flex-direction:column;gap:8px;margin-top:4px"></div></div></div>
   <div class="step" id="st3"><span class="n">3</span><div class="b">
     <b>How should summaries look?</b>
     <select id="style">
@@ -142,11 +141,11 @@ function refreshSetup() {
   $("b-svc").style.display = svc ? "none" : "block";
   const ready = m === "ready", dl = m.startsWith("downloading");
   $("st2").className = "step" + (ready ? " ok" : "");
-  $("s-mdl").textContent = ready ? "✓ On-device model ready" : dl ? "Downloading model… " + m.split(":")[1] + "%" : "Download the on-device model";
-  $("p-mdl").style.display = dl ? "block" : "none"; if (dl) $("p-mdl").value = +m.split(":")[1];
-  $("b-mdl").style.display = m === "missing" ? "block" : "none";
+  $("s-mdl").textContent = ready ? "✓ On-device model ready" : "Choose and download a model";
+  renderModels();
+  const anyDl = JSON.parse(S.models()).some(x => x.state.startsWith("downloading"));
   $("out").style.display = "none";
-  if (dl) setTimeout(refreshSetup, 1500);
+  if (anyDl) setTimeout(refreshSetup, 1500);
 }
 let styleInit = false;
 function initStyle() {
@@ -159,7 +158,28 @@ function initStyle() {
   $("style").onchange = save; $("custom").onblur = save; show();
 }
 $("b-svc").onclick = () => window.SkimSetup.openAccessibility();
-$("b-mdl").onclick = () => { window.SkimSetup.downloadModel(); setTimeout(refreshSetup, 300); };
+function renderModels() {
+  const S = window.SkimSetup, box = $("models");
+  const list = JSON.parse(S.models());
+  box.innerHTML = "";
+  list.forEach(m => {
+    const d = document.createElement("div");
+    d.style.cssText = "border:1px solid color-mix(in srgb, GrayText 35%, transparent);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:4px;" + (m.active ? "outline:2px solid CanvasText;" : "");
+    const dl = m.state.startsWith("downloading"), pct = dl ? +m.state.split(":")[1] : 0;
+    d.innerHTML = `<b>${m.name}${m.active ? " · in use" : ""}</b><small>${m.desc} (${(m.mb / 1000).toFixed(1)} GB)</small>` +
+      (dl ? `<progress max="100" value="${pct}"></progress><small>Downloading… ${pct}%</small>` : "") +
+      `<span style="display:flex;gap:8px"></span>`;
+    const row = d.lastChild;
+    const btn = (label, fn) => { const b = document.createElement("button"); b.className = "cta"; b.textContent = label; b.onclick = fn; row.appendChild(b); };
+    if (m.state === "ready") {
+      if (!m.active) btn("Use this model", () => { S.setModel(m.id); refreshSetup(); });
+      btn("Delete", () => { if (confirm("Delete " + m.name + "? You can download it again later.")) { S.deleteModel(m.id); refreshSetup(); } });
+    } else if (!dl) {
+      btn("Download", () => { S.setModel(m.id); S.downloadModel(m.id); setTimeout(refreshSetup, 300); });
+    }
+    box.appendChild(d);
+  });
+}
 window.__skimSetup = err => { if (err) { out.className = "err"; out.textContent = "Model download failed: " + err; } refreshSetup(); };
 refreshSetup();
 window.__skimCheck();

@@ -34,8 +34,18 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface fun openAccessibility() {
       startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-    @JavascriptInterface fun downloadModel() {
-      LocalSummarizer.download(this@MainActivity) { err ->
+    @JavascriptInterface fun models(): String {
+      val a = org.json.JSONArray(); val act = LocalSummarizer.activeId(this@MainActivity)
+      LocalSummarizer.MODELS.forEach { m ->
+        a.put(JSONObject().put("id", m.id).put("name", m.name).put("desc", m.desc).put("mb", m.sizeMb)
+          .put("state", LocalSummarizer.stateOf(this@MainActivity, m)).put("active", m.id == act))
+      }
+      return a.toString()
+    }
+    @JavascriptInterface fun setModel(id: String) = LocalSummarizer.setActive(this@MainActivity, id)
+    @JavascriptInterface fun deleteModel(id: String) = LocalSummarizer.delete(this@MainActivity, id)
+    @JavascriptInterface fun downloadModel(id: String) {
+      LocalSummarizer.download(this@MainActivity, id) { err ->
         web?.post { web?.evaluateJavascript("window.__skimSetup&&window.__skimSetup(${JSONObject.quote(err ?: "")})", null) }
       }
     }

@@ -77,4 +77,12 @@ class AssistantTest {
     val e = ChatPrompt.relevantExcerpt(page, "what is the price of the premium plan")
     assertTrue(e.contains("premium"))
   }
+
+  @Test fun largerContextUsesMoreHistory() {
+    val hist = (1..40).map { ChatPrompt.Msg(if (it % 2 == 1) "user" else "assistant", "message number $it " + "x".repeat(120)) }
+    val small = ChatPrompt.build(hist + ChatPrompt.Msg("user", "hi"), null, 1280)
+    val large = ChatPrompt.build(hist + ChatPrompt.Msg("user", "hi"), null, 4096)
+    assertTrue(large.length > small.length)
+    assertTrue("large prompt too long: ${large.length}", large.length < (ChatPrompt.PROMPT_CHARS * 4096 / 1280) + 600)
+  }
 }

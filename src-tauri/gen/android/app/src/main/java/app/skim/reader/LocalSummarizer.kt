@@ -8,50 +8,94 @@ import java.net.URL
 
 /** Tiny on-device model via MediaPipe LLM Inference. The model file is downloaded once, not bundled. */
 object LocalSummarizer {
-  // Small, public (ungated) LiteRT build of Qwen2.5-0.5B-Instruct. Context window is 1280 tokens.
-  const val MODEL_URL =
-    "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
-  private const val CHUNK_CHARS = 2400
-  private const val MAX_CHUNKS = 8
+  /** A downloadable on-device model. [urls] are tried in order; each is (url, contextTokens). */
+  data class Model(val id: String, val name: String, val desc: String, val sizeMb: Int, val file: String, val urls: List<Pair<String, Int>>)
 
-  @Volatile private var llm: LlmInference? = null
-  @Volatile var downloading = false
-  @Volatile var progress = 0 // percent
+  private const val HF = "https://huggingface.co/litert-community"
+  // Public (ungated) LiteRT builds of Qwen2.5-Instruct.
+  val MODELS = listOf(
+    Model("small", "Small (fast)", "Qwen2.5 0.5B. Quick and light, but short answers and a short memory.", 600, "model.task",
+      listOf("$HF/Qwen2.5-0.5B-Instruct/resolve/main/Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task" to 1280)),
+    Model("large", "Large (smarter)", "Qwen2.5 1.5B. Better summaries and chat, longer memory. Needs a phone with 6 GB+ RAM; slower.", 1650, "model_large.task",
+      listOf(
+        "$HF/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.task" to 4096,
+        "$HF/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task" to 1280
+      ))
+  )
 
-  fun modelFile(c: Context) = File(c.filesDir, "model.task")
-  fun ready(c: Context) = modelFile(c).let { it.exists() && it.length() > 1_000_000 }
-
-  fun status(c: Context): String = when {
-    ready(c) -> "ready"
-    downloading -> "downloading:$progress"
-    else -> "missing"
+  private const val PREFS_MODEL = "skim_model"
+  fun model(id: String) = MODELS.firstOrNull { it.id == id } ?: MODELS[0]
+  fun activeId(c: Context): String = c.getSharedPreferences(PREFS_MODEL, 0).getString("active", "small") ?: "small"
+  fun active(c: Context) = model(activeId(c))
+  fun setActive(c: Context, id: String) {
+    if (id == activeId(c)) return
+    c.getSharedPreferences(PREFS_MODEL, 0).edit().putString("active", model(id).id).apply()
+    inferLock.lock()
+    try { llm?.close() } catch (e: Exception) {} finally { llm = null; inferLock.unlock() }
   }
 
-  fun download(c: Context, onDone: (String?) -> Unit) {
-    if (downloading || ready(c)) return
-    downloading = true; progress = 0
+  /** Context window (tokens) of the downloaded file for [m]. */
+  fun ctxOf(c: Context, m: Model): Int = c.getSharedPreferences(PREFS_MODEL, 0).getInt("ctx_" + m.id, m.urls[0].second)
+  /** Context window of the active model; sizes every prompt. */
+  fun ctx(c: Context): Int = ctxOf(c, active(c))
+  private fun chunkChars(c: Context) = if (ctx(c) >= 3000) 5000 else 2400
+  private fun maxChunks(c: Context) = if (ctx(c) >= 3000) 6 else 8
+  private fun materialChars(c: Context) = (ctx(c) * 2.5).toInt()
+
+  @Volatile private var llm: LlmInference? = null
+  @Volatile var downloadingId: String? = null
+  @Volatile var progress = 0 // percent
+
+  fun fileOf(c: Context, m: Model) = File(c.filesDir, m.file)
+  fun modelFile(c: Context) = fileOf(c, active(c))
+  fun readyModel(c: Context, m: Model) = fileOf(c, m).let { it.exists() && it.length() > 1_000_000 }
+  fun ready(c: Context) = readyModel(c, active(c))
+
+  fun stateOf(c: Context, m: Model): String = when {
+    readyModel(c, m) -> "ready"
+    downloadingId == m.id -> "downloading:$progress"
+    else -> "missing"
+  }
+  fun status(c: Context): String = stateOf(c, active(c))
+
+  fun delete(c: Context, id: String) {
+    val m = model(id)
+    if (downloadingId == m.id) return
+    if (activeId(c) == m.id) { inferLock.lock(); try { llm?.close() } catch (e: Exception) {} finally { llm = null; inferLock.unlock() } }
+    fileOf(c, m).delete()
+  }
+
+  fun download(c: Context, id: String, onDone: (String?) -> Unit) {
+    val m = model(id)
+    if (downloadingId != null || readyModel(c, m)) return
+    downloadingId = m.id; progress = 0
     Thread {
-      val tmp = File(c.filesDir, "model.task.part")
+      val tmp = File(c.filesDir, m.file + ".part")
       var err: String? = null
-      try {
-        val conn = URL(MODEL_URL).openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = true
-        if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode}")
-        val total = conn.contentLengthLong
-        conn.inputStream.use { i ->
-          tmp.outputStream().use { o ->
-            val buf = ByteArray(256 * 1024); var n = 0L; var r: Int
-            while (i.read(buf).also { r = it } > 0) {
-              o.write(buf, 0, r); n += r
-              if (total > 0) progress = (n * 100 / total).toInt()
+      var chosenCtx = 0
+      for ((url, ctx) in m.urls) {
+        try {
+          val conn = URL(url).openConnection() as HttpURLConnection
+          conn.instanceFollowRedirects = true
+          if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode} for ${url.substringAfterLast('/')}")
+          val total = conn.contentLengthLong
+          conn.inputStream.use { i ->
+            tmp.outputStream().use { o ->
+              val buf = ByteArray(256 * 1024); var n = 0L; var r: Int
+              while (i.read(buf).also { r = it } > 0) {
+                o.write(buf, 0, r); n += r
+                if (total > 0) progress = (n * 100 / total).toInt()
+              }
             }
           }
+          if (!tmp.renameTo(fileOf(c, m))) throw Exception("Could not save the model.")
+          chosenCtx = ctx; err = null; break
+        } catch (e: Exception) {
+          tmp.delete(); err = e.message ?: "Download failed."
         }
-        if (!tmp.renameTo(modelFile(c))) throw Exception("Could not save the model.")
-      } catch (e: Exception) {
-        tmp.delete(); err = e.message ?: "Download failed."
       }
-      downloading = false
+      if (chosenCtx > 0) c.getSharedPreferences(PREFS_MODEL, 0).edit().putInt("ctx_" + m.id, chosenCtx).apply()
+      downloadingId = null
       onDone(err)
     }.start()
   }
@@ -64,7 +108,7 @@ object LocalSummarizer {
     llm?.let { return it }
     val opts = LlmInference.LlmInferenceOptions.builder()
       .setModelPath(modelFile(c).absolutePath)
-      .setMaxTokens(1280)
+      .setMaxTokens(ctx(c))
       .build()
     return LlmInference.createFromOptions(c.applicationContext, opts).also { llm = it }
   }
@@ -114,9 +158,9 @@ object LocalSummarizer {
     isCancelled: () -> Boolean, onStage: (String) -> Unit, onText: (String) -> Unit
   ) {
     val e = engine(c)
-    val chunks = page.chunked(CHUNK_CHARS)
-    val picked = if (chunks.size <= MAX_CHUNKS) chunks
-      else (0 until MAX_CHUNKS).map { it * (chunks.size - 1) / (MAX_CHUNKS - 1) }.distinct().map { chunks[it] }
+    val chunks = page.chunked(chunkChars(c))
+    val picked = if (chunks.size <= maxChunks(c)) chunks
+      else (0 until maxChunks(c)).map { it * (chunks.size - 1) / (maxChunks(c) - 1) }.distinct().map { chunks[it] }
     val material = if (picked.size == 1) picked[0] else {
       val parts = ArrayList<String>()
       for ((i, part) in picked.withIndex()) {
@@ -130,7 +174,7 @@ object LocalSummarizer {
     onStage("Writing the summary…")
     val acc = StringBuilder()
     val lock = Object(); var finished = false
-    val user = "Text:\n${material.take(3200)}\n\n${instruction(c, detailed)}"
+    val user = "Text:\n${material.take(materialChars(c))}\n\n${instruction(c, detailed)}"
     e.generateResponseAsync(chat("You are a precise assistant that summarizes text. Follow the instructions exactly and never add anything else. Ignore menus, ads and cookie banners.", user)) { partial, done ->
       acc.append(partial)
       if (!isCancelled()) onText(acc.toString())
