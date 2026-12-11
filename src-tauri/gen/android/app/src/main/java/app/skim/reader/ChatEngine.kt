@@ -31,25 +31,17 @@ object ChatEngine {
     }
 
     val prompt = ChatPrompt.build(history, PageStore.text.ifBlank { null }, LocalSummarizer.ctx(c))
-    val acc = StringBuilder()
+    var text = ""
     emit("delta", "")
     try {
       LocalSummarizer.inferLock.lock()
       try {
-        val e = LocalSummarizer.engine(c)
-        val lock = Object(); var finished = false
-        e.generateResponseAsync(prompt) { partial, done ->
-          acc.append(partial)
-          if (!stopped) emit("delta", acc.toString())
-          if (done) synchronized(lock) { finished = true; lock.notifyAll() }
-        }
-        synchronized(lock) { var waited = 0; while (!finished && waited++ < 240) lock.wait(500) }
+        text = LocalSummarizer.generate(c, prompt, { stopped }) { emit("delta", it) }
       } finally { LocalSummarizer.inferLock.unlock() }
     } catch (e: Throwable) {
-      val m = "Sorry, the model hit a problem: ${e.message ?: e.javaClass.simpleName}"
-      acc.setLength(0); acc.append(m)
+      text = "Sorry, the model hit a problem: ${e.message ?: e.javaClass.simpleName}"
     }
-    val answer = acc.toString().trim().ifEmpty { "(no answer)" }
+    val answer = text.trim().ifEmpty { "(no answer)" }
     history.add(ChatPrompt.Msg("assistant", answer)); ChatStore.save(c, history)
     emit("done", answer)
   }

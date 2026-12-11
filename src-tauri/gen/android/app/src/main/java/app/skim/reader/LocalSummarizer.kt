@@ -2,6 +2,7 @@ package app.skim.reader
 
 import android.content.Context
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -113,6 +114,34 @@ object LocalSummarizer {
     return LlmInference.createFromOptions(c.applicationContext, opts).also { llm = it }
   }
 
+  /**
+   * One streamed generation on a fresh session; the caller must hold [inferLock]. Returns the text so far.
+   * When [isCancelled] turns true the session is cancelled and this returns only after the engine has stopped,
+   * so the next request can never start while the previous one is still running.
+   */
+  fun generate(c: Context, prompt: String, isCancelled: () -> Boolean, onText: (String) -> Unit = {}): String {
+    val opts = LlmInferenceSession.LlmInferenceSessionOptions.builder().setTopK(40).setTemperature(0.8f).build()
+    val session = LlmInferenceSession.createFromOptions(engine(c), opts)
+    val acc = StringBuilder()
+    var stuck = false
+    try {
+      session.addQueryChunk(prompt)
+      val fut = session.generateResponseAsync { partial, _ ->
+        val soFar = synchronized(acc) { acc.append(partial).toString() }
+        if (!isCancelled()) onText(soFar)
+      }
+      stuck = Generation.await(fut, isCancelled, { session.cancelGenerateResponseAsync() }) == GenResult.STUCK
+      if (!stuck && !isCancelled()) {
+        try { fut.get() } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
+      }
+    } finally {
+      // A wedged engine can't be closed safely mid-generation: drop it (it leaks) and build a new one next time.
+      if (stuck) llm = null else session.close()
+    }
+    if (stuck) throw IllegalStateException("The model stopped responding. Try again.")
+    return synchronized(acc) { acc.toString() }
+  }
+
   fun chat(system: String, user: String) =
     "<|im_start|>system\n$system<|im_end|>\n<|im_start|>user\n$user<|im_end|>\n<|im_start|>assistant\n"
 
@@ -157,7 +186,6 @@ object LocalSummarizer {
     c: Context, page: String, detailed: Boolean,
     isCancelled: () -> Boolean, onStage: (String) -> Unit, onText: (String) -> Unit
   ) {
-    val e = engine(c)
     val chunks = page.chunked(chunkChars(c))
     val picked = if (chunks.size <= maxChunks(c)) chunks
       else (0 until maxChunks(c)).map { it * (chunks.size - 1) / (maxChunks(c) - 1) }.distinct().map { chunks[it] }
@@ -166,23 +194,13 @@ object LocalSummarizer {
       for ((i, part) in picked.withIndex()) {
         if (isCancelled()) return
         onStage("Summarizing part ${i + 1}/${picked.size}…")
-        parts.add(e.generateResponse(chat("You condense text.", "Text:\n$part\n\nState the main points of this text in at most 2 short sentences. Ignore menus, ads and cookie banners.")))
+        parts.add(generate(c, chat("You condense text.", "Text:\n$part\n\nState the main points of this text in at most 2 short sentences. Ignore menus, ads and cookie banners."), isCancelled))
       }
       parts.joinToString("\n")
     }
     if (isCancelled()) return
     onStage("Writing the summary…")
-    val acc = StringBuilder()
-    val lock = Object(); var finished = false
     val user = "Text:\n${material.take(materialChars(c))}\n\n${instruction(c, detailed)}"
-    e.generateResponseAsync(chat("You are a precise assistant that summarizes text. Follow the instructions exactly and never add anything else. Ignore menus, ads and cookie banners.", user)) { partial, done ->
-      acc.append(partial)
-      if (!isCancelled()) onText(acc.toString())
-      if (done) synchronized(lock) { finished = true; lock.notifyAll() }
-    }
-    synchronized(lock) {
-      var waited = 0
-      while (!finished && !isCancelled() && waited++ < 360) lock.wait(500)
-    }
+    generate(c, chat("You are a precise assistant that summarizes text. Follow the instructions exactly and never add anything else. Ignore menus, ads and cookie banners.", user), isCancelled, onText)
   }
 }
